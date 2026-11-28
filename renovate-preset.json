@@ -1,0 +1,52 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Shared Renovate preset for the node-openxr-* repos: github>kirknock/node-openxr-core:renovate-preset",
+  "extends": ["config:recommended"],
+  "timezone": "America/New_York",
+  "schedule": ["before 6am on monday"],
+  "minimumReleaseAge": "3 days",
+  "lockFileMaintenance": {
+    "enabled": true,
+    "automerge": true,
+    "schedule": ["before 6am on monday"]
+  },
+  "packageRules": [
+    {
+      "description": "Peer ranges are updated in place, never widened, so they stay equal to the matching devDependency",
+      "matchDepTypes": ["peerDependencies"],
+      "rangeStrategy": "replace"
+    },
+    {
+      "description": "Dev tooling: patch/minor merge on their own once CI passes",
+      "matchPackageNames": ["typescript", "typescript-eslint", "eslint", "tsx", "@types/**"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true
+    },
+    {
+      "description": "Babylon moves as one; node-openxr-core verifies an exact version (src/compat.ts)",
+      "matchPackageNames": ["@babylonjs/**"],
+      "groupName": "babylonjs",
+      "automerge": false
+    },
+    {
+      "description": "Native/runtime-sensitive peers: verified per exact version, merged by hand",
+      "matchPackageNames": ["koffi", "iwer", "@napi-rs/canvas"],
+      "automerge": false
+    },
+    {
+      "description": "Our own packages: as soon as a release lands; bump keeps ranges equal to the released version (syncpack checks that)",
+      "matchPackageNames": ["@kirknock/**"],
+      "groupName": "node-openxr internal",
+      "rangeStrategy": "bump",
+      "minimumReleaseAge": null,
+      "schedule": ["at any time"],
+      "automerge": false
+    },
+    {
+      "description": "GitHub Actions in one PR",
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions",
+      "automerge": false
+    }
+  ]
+}

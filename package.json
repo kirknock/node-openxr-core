@@ -25,6 +25,7 @@
   ],
   "exports": {
     "./*.js": {
+      "source": "./src/*.ts",
       "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
@@ -50,7 +51,6 @@
     "test:gl": "nodexr-test gl",
     "test:xr": "nodexr-test xr",
     "test:webgpu": "nodexr-test webgpu",
-    "push": "npm run build && npx --yes yalc@1.0.0-pre.53 publish --push",
     "gen:abi": "node scripts/gen-xr-abi.mjs",
     "probe": "tsx src/tools/probe.ts",
     "probe:bindings": "tsx src/tools/probe-bindings.ts",

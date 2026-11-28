@@ -23,18 +23,20 @@
  * hand, on the target machine.
  */
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const root = process.cwd();
-const tsx = join(root, "node_modules", ".bin", "tsx");
+// Resolved like an import from the repo, so a workspace's hoisted copy works too.
+const tsx = createRequire(join(root, "package.json")).resolve("tsx/cli");
 const { GROUPS } = await import(pathToFileURL(join(root, "tests", "groups.mjs")).href);
 const ON_REQUEST = ["webgpu"];
 const ALL = ["pure", "gl", "xr", "webgpu"];
 
 function run(args, env) {
   const started = Date.now();
-  const res = spawnSync(tsx, args, {
+  const res = spawnSync(process.execPath, [tsx, ...args], {
     cwd: root,
     env: { ...process.env, ...env },
     encoding: "utf8",
