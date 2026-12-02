@@ -9,11 +9,13 @@
  * through a premultiplied canvas, which wipes the colour of low-alpha pixels.
  *
  * libwebp is loaded on first use (libwebp.so.7, Debian/Ubuntu package
- * libwebp7; or the decoder-only libwebpdecoder.so.3), so a process that never
- * meets a WebP needs neither. Still images only: an animated WebP fails to
+ * libwebp7; or the decoder-only libwebpdecoder.so.3), and koffi with it, so a
+ * process (or image-decode worker) that never meets a WebP loads neither: a
+ * worker thread loading koffi's native module while the process exited
+ * aborted it. Still images only: an animated WebP fails to
  * decode, as it would through WebPDecode in any decoder.
  */
-import koffi from "koffi";
+import { createRequire } from "node:module";
 
 const LIBRARIES = ["libwebp.so.7", "libwebpdecoder.so.3", "libwebp.so"];
 
@@ -27,6 +29,7 @@ let fns: WebpFns | null | undefined;
 function loadWebp(): WebpFns | null {
   if (fns !== undefined) return fns;
   fns = null;
+  const koffi = createRequire(import.meta.url)("koffi") as typeof import("koffi");
   for (const name of LIBRARIES) {
     let lib: ReturnType<typeof koffi.load>;
     try {
