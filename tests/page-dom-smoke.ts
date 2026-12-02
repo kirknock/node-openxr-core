@@ -33,6 +33,14 @@
  *                and so does a KeyboardEvent
  *   XHR:         a blob: URL answers with the blob's bytes; a revoked one is a
  *                network error
+ *   tree:        insertBefore, firstChild, cloneNode(true), remove, body.querySelector (lil-gui, Babylon GUI and
+ *                Babylon's loading screen build their elements with them);
+ *                getComputedStyle; HTMLCanvasElement exists (instanceof works)
+ *   transitions: an opacity transition ends with transitionend on window,
+ *                whose target is the element (Babylon's hideLoadingUI)
+ *   overlays:    an SVG data: <img> whose colours come from <style> classes
+ *                renders in them; paintPageOverlay paints the body's
+ *                elements: a grey full-page box, the SVG centred over it
  */
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -45,6 +53,7 @@ import { createHeadlessCanvas } from "../src/platform/headless-canvas.js";
 import { decodeImage, installImagePolyfills } from "../src/platform/image-polyfill.js";
 import { configureMirror, writeMirror } from "../src/platform/mirror.js";
 import { installPageDom } from "../src/platform/page-dom.js";
+import { paintPageOverlay } from "../src/platform/page-paint.js";
 import { installXmlHttpRequest } from "../src/platform/xhr.js";
 
 function fail(msg: string): never {
@@ -355,6 +364,66 @@ async function main(): Promise<void> {
     canvas.dispatchEvent(new G.KeyboardEvent("keydown", { key: "a", keyCode: 65 }));
     if (key !== "a/65") fail(`a KeyboardEvent reached the canvas listener as "${key}"`);
     console.log("[page-dom] canvas events: dispatchEvent reaches listeners: ok");
+
+    // The page's tree.
+    const doc = G.document as Any;
+    const parent = doc.createElement("div");
+    const first = doc.createElement("span");
+    const second = doc.createElement("span");
+    parent.appendChild(second);
+    parent.insertBefore(first, second);
+    if (parent.children[0] !== first || parent.firstChild !== first || first.parentElement !== parent) fail("insertBefore did not put the element first");
+    first.style.color = "red";
+    const copy = parent.cloneNode(true);
+    if (copy.children.length !== 2 || copy.children[0] === first || copy.children[0].style.color !== "red") fail("cloneNode(true) did not copy the children and their style");
+    first.remove();
+    if (parent.children.length !== 1 || first.parentElement !== null) fail("remove() did not take the element out of its parent");
+    if (G.getComputedStyle(parent).position !== "static") fail("getComputedStyle has no default position");
+    const svgObject = doc.createElement("object");
+    svgObject.data = "icons.svg";
+    doc.body.appendChild(svgObject);
+    if (doc.body.querySelector('object[data="icons.svg"]') !== svgObject || doc.body.querySelector('object[data="other.svg"]') !== null) fail("document.body.querySelector does not find an <object> by its data");
+    svgObject.remove();
+    if (typeof G.HTMLCanvasElement !== "function" || canvas instanceof G.HTMLCanvasElement) fail("HTMLCanvasElement is missing or matches the headless canvas");
+    console.log("[page-dom] tree: insertBefore, cloneNode, remove, getComputedStyle, HTMLCanvasElement: ok");
+
+    // A transition ends with transitionend on window.
+    const fading = doc.createElement("div");
+    fading.style.transition = "opacity 0.05s ease";
+    fading.style.opacity = "1";
+    const ended = withTimeout(
+      new Promise<unknown>((resolve) => G.window.addEventListener("transitionend", (e: Event) => resolve(e.target))),
+      "transitionend",
+    );
+    fading.style.opacity = "0";
+    if ((await ended) !== fading) fail("transitionend's target is not the element");
+    console.log("[page-dom] transitions: transitionend on window: ok");
+
+    // An overlay: a grey page-sized box and a class-styled SVG centred over it.
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><style>.red{fill:#ff0000;}</style></defs><rect class="red" width="10" height="10"/></svg>`;
+    const box = doc.createElement("div");
+    Object.assign(box.style, { position: "absolute", left: "0px", top: "0px", width: "320px", height: "200px", backgroundColor: "gray" });
+    const overlayImage = new G.Image();
+    Object.assign(overlayImage.style, { position: "absolute", width: "40px", top: "50%", left: "50%", transform: "translate(-50%, -50%)" });
+    await withTimeout(
+      new Promise<void>((resolve, reject) => {
+        overlayImage.onload = () => resolve();
+        overlayImage.onerror = (e: unknown) => reject(e instanceof Error ? e : new Error(String(e)));
+        overlayImage.src = `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`;
+      }),
+      "SVG data: image",
+    );
+    box.appendChild(overlayImage);
+    doc.body.appendChild(box);
+    const overlay = paintPageOverlay(320, 200);
+    box.remove();
+    if (overlay === null) fail("paintPageOverlay painted nothing");
+    const at = (x: number, y: number): string => Array.from(overlay.subarray((y * 320 + x) * 4, (y * 320 + x) * 4 + 4)).join(",");
+    if (at(5, 5) !== "128,128,128,255") fail(`the box paints ${at(5, 5)}, not grey`);
+    if (at(160, 100) !== "255,0,0,255") fail(`the SVG's centre paints ${at(160, 100)}, not its class's red`);
+    if (at(160 + 25, 100) !== "128,128,128,255") fail(`beside the 40px SVG paints ${at(185, 100)}, not grey`);
+    if (paintPageOverlay(320, 200) !== null) fail("paintPageOverlay painted a removed element");
+    console.log("[page-dom] overlays: SVG class styles, paintPageOverlay: ok");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

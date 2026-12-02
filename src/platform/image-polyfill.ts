@@ -377,6 +377,13 @@ const decodeDataUriImpl = (src: string): DecodedImage => {
 export const decodeDataUri = decodeDataUriImpl;
 
 export class HeadlessImage {
+  // An <img> of the page: style, place in the tree, cloneNode and remove
+  // (Babylon's loading screen styles its images and clones its overlay).
+  readonly tagName = "IMG";
+  readonly nodeName = "IMG";
+  id = "";
+  style: Record<string, string> = {};
+  parentElement: { removeChild(node: unknown): unknown } | null = null;
   width = 0;
   height = 0;
   naturalWidth = 0;
@@ -395,11 +402,21 @@ export class HeadlessImage {
     this.srcValue = value;
     // A URL loads as a browser's <img> does: fetched (XMLHttpRequest: mirror,
     // files), decoded off-thread, then onload. Babylon's particle flow maps
-    // set an https URL here.
-    if (!value.startsWith("data:")) {
+    // set an https URL here. An SVG data: URI renders asynchronously too
+    // (Skia), as Babylon's loading screen images are.
+    const svgData = /^data:image\/svg\+xml[;,]/i.test(value);
+    if (!value.startsWith("data:") || svgData) {
       this.complete = false;
-      loadUrlImage(
-        value,
+      const comma = value.indexOf(",");
+      const load = svgData
+        ? (flipY: boolean, onLoad: (img: unknown) => void, onError: (msg: string, exception?: unknown) => void) => {
+            const meta = value.slice(0, comma);
+            const payload = value.slice(comma + 1);
+            const bytes = meta.endsWith(";base64") ? new Uint8Array(Buffer.from(payload, "base64")) : new Uint8Array(Buffer.from(decodeURIComponent(payload), "utf8"));
+            loadImageOffThread(bytes, flipY, onLoad, onError);
+          }
+        : (flipY: boolean, onLoad: (img: unknown) => void, onError: (msg: string, exception?: unknown) => void) => loadUrlImage(value, flipY, onLoad, onError);
+      load(
         false,
         (image) => {
           if (this.srcValue !== value) return;
@@ -428,6 +445,18 @@ export class HeadlessImage {
     } catch (e) {
       queueMicrotask(() => this.onerror?.(e));
     }
+  }
+
+  cloneNode(): HeadlessImage {
+    const copy = new HeadlessImage();
+    copy.id = this.id;
+    Object.assign(copy.style, this.style);
+    if (this.srcValue !== "") copy.src = this.srcValue;
+    return copy;
+  }
+
+  remove(): void {
+    this.parentElement?.removeChild(this);
   }
 
   decode(): Promise<void> {
@@ -563,8 +592,9 @@ function isSvg(bytes: Uint8Array): boolean {
  * when it states none), with Skia (@napi-rs/canvas, asynchronously, on this
  * thread). Babylon GUI's Image control shows SVGs (GUI Images in Grid).
  */
-async function rasterizeSvg(bytes: Uint8Array): Promise<DecodedImage> {
+async function rasterizeSvg(source: Uint8Array): Promise<DecodedImage> {
   const { Image, createCanvas } = await import("@napi-rs/canvas");
+  const bytes = inlineSvgClassStyles(source);
   const image = new Image();
   await new Promise<void>((resolve, reject) => {
     image.onload = () => resolve();
@@ -581,6 +611,39 @@ async function rasterizeSvg(bytes: Uint8Array): Promise<DecodedImage> {
   // A 2D canvas draws the SVG itself, at the size drawn, as a browser does (canvas-2d.ts).
   svgSources.set(decoded, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
   return decoded;
+}
+
+/**
+ * An SVG with its <style> class rules applied to the elements as style
+ * attributes, as a browser's CSS applies them: Skia's SVG renderer ignores
+ * <style>, and Babylon's loading screen logo and spinner colour every shape
+ * by class (unstyled, they filled black). Simple class selectors only
+ * (".a", ".a, .b"); an element's own style attribute stays last, so it wins.
+ */
+export function inlineSvgClassStyles(bytes: Uint8Array): Uint8Array {
+  const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8");
+  const rules = new Map<string, string>();
+  for (const [, css] of text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+    const plain = css!.replace(/<!\[CDATA\[|\]\]>/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const [, selectors, declarations] of plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      for (const selector of selectors!.split(",").map((x) => x.trim())) {
+        if (!/^\.[\w-]+$/.test(selector)) continue;
+        const name = selector.slice(1);
+        rules.set(name, `${rules.get(name) ?? ""}${declarations!.trim().replace(/;?$/, ";")}`);
+      }
+    }
+  }
+  if (rules.size === 0) return bytes;
+  const styled = text.replace(/<([\w:-]+)(\s[^>]*?)?(\/?)>/g, (tag, name: string, attributes: string | undefined, close: string) => {
+    if (attributes === undefined) return tag;
+    const classes = /\sclass\s*=\s*["']([^"']*)["']/.exec(attributes)?.[1]?.split(/\s+/) ?? [];
+    const css = classes.map((c) => rules.get(c) ?? "").join("");
+    if (css === "") return tag;
+    const own = /\sstyle\s*=\s*["']([^"']*)["']/.exec(attributes);
+    const rest = own ? attributes.replace(own[0], "") : attributes;
+    return `<${name}${rest} style="${css}${own?.[1] ?? ""}"${close}>`;
+  });
+  return new Uint8Array(Buffer.from(styled, "utf8"));
 }
 
 /** The SVG source of a rasterized SVG, by its pixels: a 2D canvas draws it as vectors, at the size drawn. */

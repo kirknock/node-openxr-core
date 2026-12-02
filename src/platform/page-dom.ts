@@ -5,7 +5,11 @@
  *   - document.createElement("img"): the platform's Image (image-polyfill.ts),
  *     which loads and decodes; 2D contexts draw it (canvas-2d.ts)
  *   - document.createElement of another non-canvas tag: a layout-less element with
- *     attributes, children, style, classList and a zero getBoundingClientRect.
+ *     attributes, children, style, classList, cloneNode and remove, and a
+ *     zero getBoundingClientRect (or one line of text, lineLayout).
+ *     An opacity transition ends with a transitionend event on window, as
+ *     Babylon's hideLoadingUI() waits for. What the body holds besides the
+ *     canvas is painted by page-paint.ts.
  *     Babylon's GetFontOffset (GUI text) measures a <span>/<div> with it, gets
  *     zeros, and falls back to canvas metrics; script loading sets "type"
  *     and "src" attributes.
@@ -17,9 +21,12 @@
  *   - a global requestAnimationFrame when no XR frame pump installed one
  *     (headless): Gaussian Splatting calls it directly, not through the engine
  *   - PointerEvent, KeyboardEvent, screen (with orientation), OffscreenCanvas (2D, over
- *     @napi-rs/canvas), window.name
+ *     @napi-rs/canvas), window.name, window.getComputedStyle (an element's
+ *     own style over the defaults), scrollX/scrollY, and SVGSVGElement (so
+ *     Babylon's loading screen uses its SVG images, which image-polyfill.ts renders)
  */
 import { createCanvas } from "@napi-rs/canvas";
+import { querySelectorAll } from "./headless-canvas.js";
 import { fetchFileUrls, runAppendedScripts } from "./page-scripts.js";
 import { installWebWorker } from "./web-worker.js";
 
@@ -82,6 +89,67 @@ function lineLayout(element: Styled): Rect {
   return rect(0, top, width, height);
 }
 
+/** Seconds of a CSS time ("1.5s", "200ms"). */
+function seconds(time: string): number {
+  const value = parseFloat(time);
+  return Number.isFinite(value) ? (time.trim().endsWith("ms") ? value / 1000 : value) : 0;
+}
+
+/**
+ * An element's style: a plain record, except that setting a property with a
+ * transition (style.transition "opacity 1.5s ease") ends it with a
+ * transitionend event on window after its duration and delay, the event's
+ * target being the element (Babylon's hideLoadingUI() removes its loading
+ * screen then). Nothing is interpolated: painting shows the final value.
+ */
+function transitionStyle(element: Element): Record<string, string> {
+  return new Proxy({} as Record<string, string>, {
+    set(style, property, value) {
+      const previous = style[property as string];
+      style[property as string] = value as string;
+      if (typeof property !== "string" || property === "transition" || previous === value) return true;
+      const cssName = property.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+      for (const part of (style.transition ?? "").split(",")) {
+        const [name, duration = "0s", ...rest] = part.trim().split(/\s+/);
+        if (name !== cssName && name !== "all") continue;
+        const delay = rest.find((r) => /^-?[\d.]+m?s$/.test(r)) ?? "0s";
+        const ms = (seconds(duration) + seconds(delay)) * 1000;
+        if (seconds(duration) <= 0) break;
+        setTimeout(() => {
+          const window = (globalThis as { window?: EventTarget }).window;
+          if (window === undefined || typeof window.dispatchEvent !== "function") return;
+          const event = new Event("transitionend");
+          Object.defineProperties(event, { target: { value: element }, propertyName: { value: cssName } });
+          window.dispatchEvent(event);
+        }, ms).unref?.();
+        break;
+      }
+      return true;
+    },
+  });
+}
+
+/** A deep or shallow copy of an element: tag, attributes' values, style, text, children. */
+function cloneElement(source: Element, deep: boolean): Element {
+  const G = globalThis as Record<string, unknown>;
+  const create = (G.document as { createElement(tag: string): Element }).createElement;
+  const copy = create.call(G.document, String(source.tagName ?? "div").toLowerCase());
+  for (const key of ["id", "className", "textContent", "innerHTML"]) if (typeof source[key] === "string") copy[key] = source[key];
+  Object.assign(copy.style as object, source.style as object);
+  if (typeof source.src === "string" && source.src !== "") copy.src = source.src;
+  if (deep) for (const child of (source.children as Element[] | undefined) ?? []) (copy.appendChild as (c: unknown) => unknown)(typeof child.cloneNode === "function" ? (child.cloneNode as (d: boolean) => unknown)(true) : child);
+  return copy;
+}
+
+/** cloneNode and remove for an element of the page (also given to <img>, the platform's Image). */
+export function addNodeMethods(element: Element): void {
+  element.cloneNode = (deep = false) => cloneElement(element, deep === true);
+  element.remove = () => {
+    const parent = element.parentElement as Element | null | undefined;
+    if (parent && typeof parent.removeChild === "function") (parent.removeChild as (c: unknown) => unknown)(element);
+  };
+}
+
 /**
  * A page's <div>, <span>, <script>, <head>, headless: attributes, children,
  * and the one-line layout lineLayout gives getBoundingClientRect.
@@ -92,6 +160,7 @@ export function createElementStub(tag: string): Element {
   const element: Element = {
     tagName: tag.toUpperCase(),
     nodeName: tag.toUpperCase(),
+    id: "",
     style: {},
     dataset: {},
     classList: { add(): void {}, remove(): void {}, contains: () => false, toggle: () => false },
@@ -99,6 +168,15 @@ export function createElementStub(tag: string): Element {
     innerHTML: "",
     children,
     childNodes: children,
+    get firstChild(): unknown {
+      return children[0] ?? null;
+    },
+    get lastChild(): unknown {
+      return children[children.length - 1] ?? null;
+    },
+    get firstElementChild(): unknown {
+      return children[0] ?? null;
+    },
     parentElement: null,
     appendChild: (child: unknown) => {
       children.push(child);
@@ -106,10 +184,35 @@ export function createElementStub(tag: string): Element {
       return child;
     },
     removeChild: (child: unknown) => {
-      children.splice(children.indexOf(child), 1);
+      const at = children.indexOf(child);
+      if (at !== -1) children.splice(at, 1);
       if (child !== null && typeof child === "object" && (child as Element).parentElement === element) (child as Element).parentElement = null;
       return child;
     },
+    // DOM libraries build their trees with these (lil-gui, which Babylon's fluid demos use, calls insertBefore).
+    insertBefore: (child: unknown, before: unknown) => {
+      const from = children.indexOf(child);
+      if (from !== -1) children.splice(from, 1);
+      const at = before == null ? -1 : children.indexOf(before);
+      if (at === -1) children.push(child);
+      else children.splice(at, 0, child);
+      if (child !== null && typeof child === "object") (child as Element).parentElement = element;
+      return child;
+    },
+    append: (...nodes: unknown[]) => {
+      for (const node of nodes) (element.appendChild as (c: unknown) => unknown)(typeof node === "string" ? { textContent: node } : node);
+    },
+    prepend: (...nodes: unknown[]) => {
+      for (const node of nodes.reverse()) (element.insertBefore as (c: unknown, b: unknown) => unknown)(typeof node === "string" ? { textContent: node } : node, children[0] ?? null);
+    },
+    replaceChild: (child: unknown, old: unknown) => {
+      (element.insertBefore as (c: unknown, b: unknown) => unknown)(child, old);
+      (element.removeChild as (c: unknown) => unknown)(old);
+      return old;
+    },
+    contains: (node: unknown): boolean => node === element || children.some((c) => c === node || (c !== null && typeof c === "object" && typeof (c as Element).contains === "function" && ((c as Element).contains as (n: unknown) => boolean)(node))),
+    querySelector: (selector: string) => querySelectorAll(element, selector)[0] ?? null,
+    querySelectorAll: (selector: string) => querySelectorAll(element, selector),
     setAttribute: (name: string, value: unknown) => void attributes.set(name, String(value)),
     getAttribute: (name: string) => attributes.get(name) ?? null,
     removeAttribute: (name: string) => void attributes.delete(name),
@@ -120,6 +223,8 @@ export function createElementStub(tag: string): Element {
     blur(): void {},
     click(): void {},
   };
+  element.style = transitionStyle(element);
+  addNodeMethods(element);
   return element;
 }
 
@@ -314,7 +419,25 @@ export async function installPageDom(width: number, height: number): Promise<voi
   if (window !== undefined) {
     window.name ??= "";
     window.screen ??= G.screen;
+    window.scrollX ??= 0;
+    window.scrollY ??= 0;
+    window.pageXOffset ??= 0;
+    window.pageYOffset ??= 0;
+    // An element's own style over the defaults of a static element (no stylesheet cascade).
+    window.getComputedStyle ??= (element: { style?: Record<string, string> } | null) => {
+      const own = element?.style ?? {};
+      const computed: Record<string, unknown> = { position: "static", display: "block", opacity: "1", visibility: "visible", ...own };
+      computed.getPropertyValue = (name: string) => String(computed[name.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase())] ?? "");
+      return computed;
+    };
+    // SVG images are rendered (image-polyfill.ts): Babylon's loading screen then uses its own SVGs, not PNGs from the network.
+    window.SVGSVGElement ??= class SVGSVGElement {};
   }
+  // The element class, for Babylon's unguarded `x instanceof HTMLCanvasElement`
+  // (DumpTools' Dispose threw a ReferenceError after the glTF serializer's
+  // texture export). No object here is an instance, so a guarded check takes
+  // the path it took without the class.
+  G.HTMLCanvasElement ??= class HTMLCanvasElement {};
   if (G.OffscreenCanvas === undefined) {
     const { createDomCanvas } = await import("./canvas-2d.js");
     /** 2D only: getContext("webgl2") is null, as the platform has one GL context. */

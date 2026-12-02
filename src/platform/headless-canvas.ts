@@ -141,25 +141,66 @@ export function documentShim(): Record<string, unknown> {
 }
 
 /**
- * document.body: keeps track of what is appended to it, so contains() answers
- * as in a browser. Babylon's WebXRManagedOutputCanvas appends its canvas on
+ * document.body: keeps track of what is appended to it, in order, so
+ * contains() answers as in a browser and the page's overlays can be painted
+ * (page-paint.ts). Babylon's WebXRManagedOutputCanvas appends its canvas on
  * entering XR and asks contains() before removing it when the session ends;
  * without contains() exitXRAsync threw out of the session's end event.
+ * Appended elements get the body as parentElement, so element.remove() works.
  */
 function documentBody(body: Record<string, unknown> | undefined): Record<string, unknown> {
-  const children = new Set<unknown>();
-  return Object.assign(body ?? {}, {
+  const children: unknown[] = [];
+  const self: Record<string, unknown> = Object.assign(body ?? {}, {
+    tagName: "BODY",
     style: body?.style ?? {},
+    children,
+    childNodes: children,
     appendChild(node: unknown): unknown {
-      children.add(node);
+      const at = children.indexOf(node);
+      if (at !== -1) children.splice(at, 1);
+      children.push(node);
+      if (node !== null && typeof node === "object") (node as Record<string, unknown>).parentElement = self;
       return node;
     },
     removeChild(node: unknown): unknown {
-      children.delete(node);
+      const at = children.indexOf(node);
+      if (at !== -1) children.splice(at, 1);
+      if (node !== null && typeof node === "object" && (node as Record<string, unknown>).parentElement === self) (node as Record<string, unknown>).parentElement = null;
       return node;
     },
-    contains: (node: unknown): boolean => children.has(node),
+    contains: (node: unknown): boolean => children.includes(node),
+    querySelector: (selector: string): unknown => querySelectorAll(self, selector)[0] ?? null,
+    querySelectorAll: (selector: string): unknown[] => querySelectorAll(self, selector),
   });
+  return self;
+}
+
+/**
+ * The elements under `root` that match a simple selector: "tag", "#id",
+ * ".class", or "tag[attr="value"]" (attributes are read as the element's
+ * properties, then getAttribute). Babylon GUI's Image looks for its SVG
+ * <object> in document.body with `object[data="..."]`.
+ */
+export function querySelectorAll(root: unknown, selector: string): unknown[] {
+  const m = /^([\w-]*)(?:#([\w-]+))?(?:\.([\w-]+))?(?:\[([\w-]+)(?:=["']?([^"'\]]*)["']?)?\])?$/.exec(selector.trim());
+  if (m === null) return [];
+  const [, tag, id, cls, attribute, value] = m;
+  const found: unknown[] = [];
+  const visit = (node: Record<string, unknown>): void => {
+    for (const child of (node.children as Record<string, unknown>[] | undefined) ?? []) {
+      if (child === null || typeof child !== "object") continue;
+      const read = (name: string): unknown => (name in child ? child[name] : typeof child.getAttribute === "function" ? (child.getAttribute as (n: string) => unknown)(name) : undefined);
+      const matches =
+        (!tag || String(child.tagName ?? "").toLowerCase() === tag.toLowerCase()) &&
+        (!id || child.id === id) &&
+        (!cls || String(child.className ?? "").split(/\s+/).includes(cls)) &&
+        (!attribute || (value === undefined ? read(attribute) != null : String(read(attribute) ?? "") === value));
+      if (matches) found.push(child);
+      visit(child);
+    }
+  };
+  visit(root as Record<string, unknown>);
+  return found;
 }
 
 function createCanvasStub(): Record<string, unknown> {
