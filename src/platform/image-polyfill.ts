@@ -16,7 +16,8 @@
  * e.g. DamagedHelmet/lord_inquisitor_servo_skull): PNG (every colour type,
  * bit depths 1 to 16, interlaced or not), JPEG via jpeg-js, and WebP through
  * the system's libwebp (webp-decode.ts). Textures referenced through a glb data: URL are re-extracted from
- * the embedded container (see decodeGlbTextureUri). Compressed textures
+ * the embedded container (see decodeGlbTextureUri). SVG loaded by URL or
+ * buffer is rasterized with Skia (rasterizeSvg). Compressed textures
  * (KTX2/Basis) remain unsupported.
  */
 import { inflateSync } from "node:zlib";
@@ -551,8 +552,43 @@ function deliverOnePerTurn(deliver: () => void): void {
   setImmediate(next);
 }
 
-/** Decodes on a worker, or in place if the workers are gone. */
+/** SVG by content: an <svg> root, possibly after an XML declaration, comments or a doctype. */
+function isSvg(bytes: Uint8Array): boolean {
+  const head = Buffer.from(bytes.buffer, bytes.byteOffset, Math.min(bytes.byteLength, 1024)).toString("utf8").replace(/^\uFEFF/, "").trimStart();
+  return head.startsWith("<") && /<svg[\s>]/i.test(head);
+}
+
+/**
+ * Rasterizes an SVG as a browser's <img> does, at its intrinsic size (300x150
+ * when it states none), with Skia (@napi-rs/canvas, asynchronously, on this
+ * thread). Babylon GUI's Image control shows SVGs (GUI Images in Grid).
+ */
+async function rasterizeSvg(bytes: Uint8Array): Promise<DecodedImage> {
+  const { Image, createCanvas } = await import("@napi-rs/canvas");
+  const image = new Image();
+  await new Promise<void>((resolve, reject) => {
+    image.onload = () => resolve();
+    image.onerror = (err) => reject(err instanceof Error ? err : new Error("image-polyfill: SVG could not be rendered"));
+    image.src = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  });
+  const width = image.width || 300;
+  const height = image.height || 150;
+  const canvas = createCanvas(width, height);
+  const context = canvas.getContext("2d");
+  context.drawImage(image, 0, 0, width, height);
+  const { data } = context.getImageData(0, 0, width, height);
+  const decoded = new DecodedImage(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), width, height);
+  // A 2D canvas draws the SVG itself, at the size drawn, as a browser does (canvas-2d.ts).
+  svgSources.set(decoded, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+  return decoded;
+}
+
+/** The SVG source of a rasterized SVG, by its pixels: a 2D canvas draws it as vectors, at the size drawn. */
+export const svgSources = new WeakMap<Uint8Array, Buffer>();
+
+/** Decodes on a worker, or in place if the workers are gone; an SVG is rasterized here. */
 function decodeOffThread(bytes: Uint8Array, flipY: boolean): Promise<DecodedImage> {
+  if (isSvg(bytes)) return rasterizeSvg(bytes).then((image) => (flipY ? flipImage(image) : image));
   return decodeOnWorker(bytes, flipY).then(
     ({ pixels, width, height }) => new DecodedImage(pixels, width, height),
     (err: unknown) => {

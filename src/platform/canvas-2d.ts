@@ -18,10 +18,12 @@
  * <img> elements and ImageBitmaps: a HeadlessImage (document.createElement("img"),
  * what Babylon GUI's Image control draws) and a DecodedImage (createImageBitmap).
  * Skia draws only its own images and canvases, so they go through a canvas of
- * their pixels, made once per image.
+ * their pixels, made once per image; an SVG draws as its Skia image, so it
+ * scales as vectors, as in a browser.
  */
-import { createCanvas, ImageData } from "@napi-rs/canvas";
+import { createCanvas, Image, ImageData } from "@napi-rs/canvas";
 import { encodePng } from "./png-encode.js";
+import { svgSources } from "./image-polyfill.js";
 
 /** A canvas's own WebGL context and a readback of its drawing buffer (top row first, RGBA). */
 export interface CanvasWebGL {
@@ -61,6 +63,37 @@ function platformPixels(source: unknown): Pixels | null {
 }
 
 const drawable = new WeakMap<Uint8Array, unknown>();
+
+const svgRenders = new WeakMap<Uint8Array, Map<string, Image>>();
+
+/**
+ * drawImage's arguments for an SVG, rendered as vectors at the scale it is
+ * drawn (Skia renders an SVG Image at the size set before its src,
+ * synchronously), with the source rectangle scaled to match.
+ */
+function svgDraw(pixels: Pixels, svg: Buffer, rest: number[]): unknown[] {
+  const [sx, sy, sw, sh] = rest.length >= 8 ? rest : [0, 0, pixels.width, pixels.height];
+  const [dw, dh] = rest.length >= 8 ? [rest[6], rest[7]] : rest.length >= 4 ? [rest[2], rest[3]] : [pixels.width, pixels.height];
+  const kx = sw > 0 ? Math.abs(dw / sw) : 1;
+  const ky = sh > 0 ? Math.abs(dh / sh) : 1;
+  const width = Math.min(8192, Math.max(1, Math.round(pixels.width * kx)));
+  const height = Math.min(8192, Math.max(1, Math.round(pixels.height * ky)));
+  let renders = svgRenders.get(pixels);
+  if (renders === undefined) svgRenders.set(pixels, (renders = new Map()));
+  let image = renders.get(`${width}x${height}`);
+  if (image === undefined) {
+    image = new Image();
+    image.width = width;
+    image.height = height;
+    image.src = svg;
+    renders.set(`${width}x${height}`, image);
+  }
+  const fx = width / pixels.width;
+  const fy = height / pixels.height;
+  if (rest.length >= 8) return [image, sx * fx, sy * fy, sw * fx, sh * fy, ...rest.slice(4, 8)];
+  if (rest.length >= 4) return [image, ...rest.slice(0, 4)];
+  return [image, ...rest.slice(0, 2)];
+}
 
 /** A Skia canvas holding a platform image's pixels, cached per image. */
 function asDrawable(pixels: Pixels): unknown {
@@ -110,6 +143,8 @@ export function createDomCanvas(width = 300, height = 150): unknown {
         context.drawImage = (image: unknown, ...rest: unknown[]) => {
           const pixels = platformPixels(image);
           if (pixels === null) return drawImage(image, ...rest);
+          const svg = svgSources.get(pixels);
+          if (svg !== undefined && pixels.width > 0 && pixels.height > 0) return drawImage(...svgDraw(pixels, svg, rest as number[]));
           if (pixels.width > 0 && pixels.height > 0) drawImage(asDrawable(pixels), ...rest);
         };
         context.__platformImages = true;

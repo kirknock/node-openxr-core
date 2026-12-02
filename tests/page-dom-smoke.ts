@@ -20,7 +20,8 @@
  *                createElement("img") loads; a 2D context draws it and an ImageBitmap;
  *                a WebP decodes to exact unpremultiplied RGBA (a pixel of alpha 10
  *                keeps its colour: Babylon's SOG splats keep data in alpha) and
- *                loads through <img>, from a data: or a blob: URL
+ *                loads through <img>, from a data: or a blob: URL; an SVG
+ *                <img> is rasterized at its intrinsic size
  *   canvas:      the renderers' canvas is an EventTarget: a PointerEvent a page
  *                dispatches on it reaches a listener, with the canvas as target,
  *                and so does a KeyboardEvent
@@ -245,6 +246,23 @@ async function main(): Promise<void> {
     );
     if (webpImage.width !== 2) fail("a WebP <img> did not load");
     console.log("[page-dom] WebP: exact unpremultiplied RGBA, <img> loads: ok");
+
+    // An SVG <img> (Babylon GUI's Image control), rasterized at its intrinsic size.
+    writeFileSync(join(dir, "red.svg"), '<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="4" height="2" fill="#ff0000"/></svg>');
+    const svgImage = new G.Image();
+    await withTimeout(
+      new Promise<void>((resolve, reject) => {
+        svgImage.onload = () => resolve();
+        svgImage.onerror = (e: unknown) => reject(new Error(String(e)));
+        svgImage.src = pathToFileURL(join(dir, "red.svg")).href;
+      }),
+      "SVG image",
+    );
+    const svgPixels = svgImage.decoded as Uint8Array | undefined;
+    if (svgImage.width !== 4 || svgImage.height !== 2 || svgPixels?.[0] !== 255 || svgPixels?.[1] !== 0 || svgPixels?.[3] !== 255) {
+      fail(`an SVG <img> came out ${svgImage.width}x${svgImage.height} ${Array.from(svgPixels?.subarray(0, 4) ?? []).join(",")}`);
+    }
+    console.log("[page-dom] SVG <img>: rasterized: ok");
 
     // Babylon's streamed splats decode WebP pages through <img src=blob:...>.
     const blobUrl = URL.createObjectURL(new Blob([Buffer.from(webp, "base64")], { type: "image/webp" }));
