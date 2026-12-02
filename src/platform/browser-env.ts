@@ -1,7 +1,8 @@
 /**
  * The browser surface a Babylon.js app expects, whichever renderer it runs on:
  * globals (self/navigator/window/document), a real 2D canvas behind
- * document.createElement("canvas"), XMLHttpRequest, the headless Babylon bridges
+ * document.createElement("canvas"), the rest of a page (page-dom.ts: elements,
+ * running <script>s, Worker, FileReader, ...), XMLHttpRequest, the headless Babylon bridges
  * (images, PBR), and the app's canvas, which the renderer provides along with
  * its own globals (nodexr-webgl webgl2-engine.ts, nodexr-webgpu platform.ts).
  */
@@ -34,6 +35,8 @@ export async function installBrowserEnvironment(width: number, height: number, c
   installBrowserGlobals();
   const { installCanvas2d } = await import("./canvas-2d.js");
   installCanvas2d(); // document.createElement("canvas") -> real 2D canvas
+  const { installPageDom } = await import("./page-dom.js");
+  await installPageDom(width, height); // elements, <script>s, Worker, FileReader, rAF when headless, ...
   const { installXmlHttpRequest } = await import("./xhr.js");
   installXmlHttpRequest(); // Babylon's loaders: http(s) via fetch + mirror, files from disk
   const { configureMirror } = await import("./mirror.js");

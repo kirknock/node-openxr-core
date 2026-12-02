@@ -5,7 +5,9 @@
 
 OpenXR over koffi (`src/xr`), the IWER WebXR runtime driven from the native
 session (`src/webxr`), and the Node platform Babylon.js apps run on Linux
-(`src/platform`: browser globals, canvas, XHR, images, the frame loop).
+(`src/platform`: browser globals, canvas, XHR, images, the frame loop, and
+the rest of a page: `<script>` elements that run, Web Workers, FileReader,
+PointerEvent, OffscreenCanvas).
 Also `config.ts` (every `XR_*` variable), `log.ts`, `compat.ts` (pinned
 third-party internals), and the test runner bin `nodexr-test`.
 

@@ -1,0 +1,131 @@
+/**
+ * A Web Worker (global `Worker`) over node:worker_threads, enough for the
+ * workers Babylon.js starts: the Gaussian Splatting sort, Draco, the KTX2 and
+ * Basis transcoders, meshopt, Recast. Without one Babylon either throws
+ * ("Worker is not defined") or waits forever for a sort or a decode.
+ *
+ * The script is a blob: URL (URL.createObjectURL of a Blob, which is what
+ * Babylon uses), a file: URL or a path. Inside the worker:
+ *   - self, postMessage(data, transfer), onmessage / addEventListener("message"),
+ *     close(), location, navigator
+ *   - importScripts, synchronous as on the web: blob: texts referenced by the
+ *     script are handed over at start, file: URLs and paths are read, http(s)
+ *     URLs are fetched by a short child process
+ *   - fetch() that also answers file: URLs (decoders fetch their .wasm)
+ * Messages and transfer lists go through worker_threads unchanged. An error
+ * in the worker reaches the page as an "error" event, never as a crash.
+ */
+import { readFileSync } from "node:fs";
+import { resolveObjectURL } from "node:buffer";
+import { fileURLToPath } from "node:url";
+import { Worker as ThreadWorker, type Transferable } from "node:worker_threads";
+
+/** Runs inside the thread: makes a worker scope, then evaluates the script. */
+const BOOTSTRAP = `
+const { parentPort, workerData } = require("node:worker_threads");
+const { readFileSync } = require("node:fs");
+const { fileURLToPath } = require("node:url");
+const vm = require("node:vm");
+const listeners = new Set();
+globalThis.self = globalThis;
+globalThis.location = { href: workerData.href };
+globalThis.navigator ??= { userAgent: "node-openxr", hardwareConcurrency: 1 };
+globalThis.postMessage = (data, transfer) => parentPort.postMessage(data, Array.isArray(transfer) ? transfer : transfer?.transfer);
+globalThis.addEventListener = (type, fn) => { if (type === "message") listeners.add(fn); };
+globalThis.removeEventListener = (type, fn) => { if (type === "message") listeners.delete(fn); };
+globalThis.close = () => process.exit(0);
+const sources = workerData.sources;
+const FETCH_SYNC = "fetch(process.argv[1]).then(async (r) => { if (!r.ok) throw new Error(r.status + ' ' + process.argv[1]); process.stdout.write(await r.text()); })";
+function scriptSync(url) {
+  if (sources[url] !== undefined) return sources[url];
+  if (/^https?:/.test(url)) {
+    const run = require("node:child_process").spawnSync(process.execPath, ["-e", FETCH_SYNC, url], { encoding: "utf8", maxBuffer: 64 << 20 });
+    if (run.status !== 0) throw new Error("importScripts " + url + ": " + run.stderr.trim().split("\\n").pop());
+    return run.stdout;
+  }
+  return readFileSync(url.startsWith("file:") ? fileURLToPath(url) : url, "utf8");
+}
+globalThis.importScripts = (...urls) => {
+  for (const url of urls) vm.runInThisContext(scriptSync(String(url)), { filename: String(url) });
+};
+const nodeFetch = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  const url = String(input instanceof Request ? input.url : input);
+  if (!url.startsWith("file:")) return nodeFetch(input, init);
+  const type = url.endsWith(".wasm") ? "application/wasm" : url.endsWith(".js") ? "text/javascript" : "application/octet-stream";
+  return Promise.resolve(new Response(readFileSync(fileURLToPath(url)), { headers: { "content-type": type } }));
+};
+parentPort.on("message", (data) => {
+  const event = { data, target: globalThis };
+  if (typeof globalThis.onmessage === "function") globalThis.onmessage(event);
+  for (const fn of listeners) fn(event);
+});
+vm.runInThisContext(workerData.script, { filename: workerData.href });
+`;
+
+/** A script's text by URL: blob: (registered blobs), file: URLs and paths. */
+async function scriptText(url: string): Promise<string> {
+  if (url.startsWith("blob:")) {
+    const blob = resolveObjectURL(url);
+    if (blob === undefined) throw new Error(`Worker: ${url} is not a registered blob`);
+    return await blob.text();
+  }
+  return readFileSync(url.startsWith("file:") ? fileURLToPath(url) : url, "utf8");
+}
+
+type WorkerEvent = Event & { data?: unknown; message?: string; error?: unknown };
+
+function transferList(transfer: unknown): Transferable[] | undefined {
+  if (Array.isArray(transfer)) return transfer as Transferable[];
+  return (transfer as { transfer?: Transferable[] } | undefined)?.transfer;
+}
+
+export class WebWorker extends EventTarget {
+  onmessage: ((event: WorkerEvent) => void) | null = null;
+  onerror: ((event: WorkerEvent) => void) | null = null;
+  #thread: ThreadWorker | null = null;
+  #queue: [unknown, Transferable[] | undefined][] = [];
+  #terminated = false;
+
+  constructor(url: string | URL) {
+    super();
+    const href = String(url);
+    void (async () => {
+      const script = await scriptText(href);
+      // importScripts of blob: URLs runs synchronously in the thread: their texts go along.
+      const sources: Record<string, string> = {};
+      for (const m of script.matchAll(/blob:[^"'\s)]+/g)) sources[m[0]] = await scriptText(m[0]).catch(() => "");
+      if (this.#terminated) return;
+      const thread = new ThreadWorker(BOOTSTRAP, { eval: true, workerData: { href, script, sources } });
+      thread.unref();
+      thread.on("message", (data: unknown) => this.#dispatch("message", { data }));
+      thread.on("error", (error: Error) => this.#dispatch("error", { message: error.message, error }));
+      this.#thread = thread;
+      for (const [data, transfer] of this.#queue) thread.postMessage(data, transfer);
+      this.#queue = [];
+    })().catch((error: unknown) => this.#dispatch("error", { message: String(error), error }));
+  }
+
+  #dispatch(type: "message" | "error", init: Record<string, unknown>): void {
+    const event = Object.assign(new Event(type), init) as WorkerEvent;
+    if (type === "message") this.onmessage?.(event);
+    else this.onerror?.(event);
+    this.dispatchEvent(event);
+  }
+
+  postMessage(data: unknown, transfer?: unknown): void {
+    const list = transferList(transfer);
+    if (this.#thread === null) this.#queue.push([data, list]);
+    else this.#thread.postMessage(data, list);
+  }
+
+  terminate(): void {
+    this.#terminated = true;
+    void this.#thread?.terminate();
+  }
+}
+
+/** Installs `Worker` unless the environment has one. */
+export function installWebWorker(): void {
+  (globalThis as Record<string, unknown>).Worker ??= WebWorker;
+}

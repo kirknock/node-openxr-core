@@ -13,9 +13,8 @@
  *
  * Format support mirrors what a browser's image pipeline accepts for the
  * texture kinds glTF assets embed (glb embedded textures are commonly JPEG —
- * e.g. DamagedHelmet/lord_inquisitor_servo_skull): PNG 8-bit
- * gray / gray+alpha / palette / RGB / RGBA non-interlaced, and JPEG via
- * jpeg-js. Textures referenced through a glb data: URL are re-extracted from
+ * e.g. DamagedHelmet/lord_inquisitor_servo_skull): PNG (every colour type,
+ * bit depths 1 to 16, interlaced or not), and JPEG via jpeg-js. Textures referenced through a glb data: URL are re-extracted from
  * the embedded container (see decodeGlbTextureUri). Compressed textures
  * (KTX2/Basis) and WebP remain unsupported.
  */
@@ -60,7 +59,58 @@ export class DecodedImage extends Uint8Array {
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-/** Decodes a non-interlaced 8-bit PNG (gray/gray+alpha/palette/RGB/RGBA) to RGBA8. */
+/** Adam7 passes: [x start, y start, x step, y step]. */
+const ADAM7: readonly (readonly [number, number, number, number])[] = [
+  [0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2],
+];
+
+/** Reverses PNG row filters in place (spec: 0 None, 1 Sub, 2 Up, 3 Average, 4 Paeth); `bpp` is the filter's byte distance. */
+function unfilterRows(raw: Uint8Array, pos: number, rowBytes: number, rows: number, bpp: number): { data: Uint8Array; pos: number } {
+  const data = new Uint8Array(rowBytes * rows);
+  let prev: Uint8Array | null = null;
+  for (let y = 0; y < rows; y++) {
+    const filter = raw[pos++];
+    const row = data.subarray(y * rowBytes, (y + 1) * rowBytes);
+    for (let x = 0; x < rowBytes; x++) {
+      const left = x >= bpp ? row[x - bpp] : 0;
+      const up = prev !== null ? prev[x] : 0;
+      const upLeft = prev !== null && x >= bpp ? prev[x - bpp] : 0;
+      let value = raw[pos++];
+      switch (filter) {
+        case 0:
+          break;
+        case 1:
+          value += left;
+          break;
+        case 2:
+          value += up;
+          break;
+        case 3:
+          value += (left + up) >> 1;
+          break;
+        case 4: {
+          const p = left + up - upLeft;
+          const pa = Math.abs(p - left);
+          const pb = Math.abs(p - up);
+          const pc = Math.abs(p - upLeft);
+          value += pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
+          break;
+        }
+        default:
+          throw new Error(`image-polyfill: bad filter ${filter}`);
+      }
+      row[x] = value & 0xff;
+    }
+    prev = row;
+  }
+  return { data, pos };
+}
+
+/**
+ * Decodes a PNG to RGBA8: every colour type (grey, grey+alpha, palette, RGB,
+ * RGBA), bit depths 1, 2, 4, 8 and 16 (16-bit samples keep their high byte),
+ * Adam7 interlacing, and tRNS transparency for palette, grey and RGB images.
+ */
 export function decodePng(bytes: Uint8Array): DecodedImage {
   const buf = Buffer.isBuffer(bytes)
     ? (bytes)
@@ -102,97 +152,80 @@ export function decodePng(bytes: Uint8Array): DecodedImage {
   }
 
   if (width === 0 || height === 0) throw new Error("image-polyfill: missing IHDR");
-  if (bitDepth !== 8) throw new Error(`image-polyfill: unsupported bit depth ${bitDepth}`);
-  if (interlace !== 0) throw new Error("image-polyfill: interlaced PNG not supported");
-
+  if (![1, 2, 4, 8, 16].includes(bitDepth)) throw new Error(`image-polyfill: unsupported bit depth ${bitDepth}`);
+  if (interlace > 1) throw new Error(`image-polyfill: unsupported interlace method ${interlace}`);
   const channels =
     colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 0 ? 1 : colorType === 3 ? 1 : 0;
   if (channels === 0) throw new Error(`image-polyfill: unsupported color type ${colorType}`);
+  if (colorType === 3 && palette === null) throw new Error("image-polyfill: palette missing");
 
   const raw = inflateSync(Buffer.concat(idat));
-  const stride = width * channels;
-  const pixels = new Uint8Array(stride * height);
-
-  // Unfilter (PNG spec: 0 None, 1 Sub, 2 Up, 3 Average, 4 Paeth).
-  let pos = 0;
-  let prev: Uint8Array | null = null;
-  for (let y = 0; y < height; y++) {
-    const filter = raw[pos++];
-    const row = pixels.subarray(y * stride, (y + 1) * stride);
-    for (let x = 0; x < stride; x++) {
-      const left = x >= channels ? row[x - channels] : 0;
-      const up = prev !== null ? prev[x] : 0;
-      const upLeft = prev !== null && x >= channels ? prev[x - channels] : 0;
-      let value = raw[pos++];
-      switch (filter) {
-        case 0:
-          break;
-        case 1:
-          value += left;
-          break;
-        case 2:
-          value += up;
-          break;
-        case 3:
-          value += (left + up) >> 1;
-          break;
-        case 4: {
-          const p = left + up - upLeft;
-          const pa = Math.abs(p - left);
-          const pb = Math.abs(p - up);
-          const pc = Math.abs(p - upLeft);
-          value += pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
-          break;
-        }
-        default:
-          throw new Error(`image-polyfill: bad filter ${filter}`);
-      }
-      row[x] = value & 0xff;
-    }
-    prev = row;
-  }
-
-  // Expand to RGBA.
+  const bitsPerPixel = channels * bitDepth;
+  const bpp = Math.max(1, bitsPerPixel >> 3);
+  const maxSample = (1 << Math.min(bitDepth, 8)) - 1;
+  // tRNS for grey (one 16-bit grey) and RGB (three 16-bit samples): the transparent raw sample values.
+  const trnsKey = trns !== null && (colorType === 0 || colorType === 2)
+    ? Array.from({ length: colorType === 0 ? 1 : 3 }, (_, i) => (trns[i * 2] << 8) | trns[i * 2 + 1])
+    : null;
   const rgba = new Uint8Array(width * height * 4);
-  for (let i = 0; i < width * height; i++) {
-    const o = i * 4;
-    const s = i * channels;
+
+  /** Sample `c` of pixel `x` in an unfiltered row, at the image's bit depth (16-bit: full value). */
+  const sample = (row: Uint8Array, x: number, c: number): number => {
+    if (bitDepth === 8) return row[x * channels + c];
+    if (bitDepth === 16) {
+      const i = (x * channels + c) * 2;
+      return (row[i] << 8) | row[i + 1];
+    }
+    const bit = (x * channels + c) * bitDepth;
+    return (row[bit >> 3] >> (8 - bitDepth - (bit & 7))) & maxSample;
+  };
+  /** A raw sample as 8 bits: low depths scaled up (palette indexes are not samples), 16 bits to the high byte. */
+  const to8 = (v: number): number => (bitDepth === 16 ? v >> 8 : bitDepth === 8 ? v : Math.round((v * 255) / maxSample));
+
+  const writePixel = (row: Uint8Array, x: number, o: number): void => {
     switch (colorType) {
       case 6:
-        rgba[o] = pixels[s];
-        rgba[o + 1] = pixels[s + 1];
-        rgba[o + 2] = pixels[s + 2];
-        rgba[o + 3] = pixels[s + 3];
-        break;
-      case 2:
-        rgba[o] = pixels[s];
-        rgba[o + 1] = pixels[s + 1];
-        rgba[o + 2] = pixels[s + 2];
-        rgba[o + 3] = 255;
-        break;
-      case 0: {
-        const g = pixels[s];
-        rgba[o] = rgba[o + 1] = rgba[o + 2] = g;
-        rgba[o + 3] = 255;
+      case 2: {
+        const r = sample(row, x, 0), g = sample(row, x, 1), b = sample(row, x, 2);
+        rgba[o] = to8(r);
+        rgba[o + 1] = to8(g);
+        rgba[o + 2] = to8(b);
+        rgba[o + 3] = colorType === 6 ? to8(sample(row, x, 3)) : trnsKey !== null && r === trnsKey[0] && g === trnsKey[1] && b === trnsKey[2] ? 0 : 255;
         break;
       }
+      case 0:
       case 4: {
-        const g = pixels[s];
-        rgba[o] = rgba[o + 1] = rgba[o + 2] = g;
-        rgba[o + 3] = pixels[s + 1];
+        const v = sample(row, x, 0);
+        rgba[o] = rgba[o + 1] = rgba[o + 2] = to8(v);
+        rgba[o + 3] = colorType === 4 ? to8(sample(row, x, 1)) : trnsKey !== null && v === trnsKey[0] ? 0 : 255;
         break;
       }
       case 3: {
-        const idx = pixels[s] * 3;
-        if (palette === null || idx + 2 > palette.length - 1) {
-          throw new Error("image-polyfill: palette missing/too small");
-        }
-        rgba[o] = palette[idx];
-        rgba[o + 1] = palette[idx + 1];
-        rgba[o + 2] = palette[idx + 2];
-        rgba[o + 3] = trns !== null && pixels[s] < trns.length ? trns[pixels[s]] : 255;
+        const index = sample(row, x, 0);
+        const p = index * 3;
+        if (p + 2 > palette!.length - 1) throw new Error("image-polyfill: palette too small");
+        rgba[o] = palette![p];
+        rgba[o + 1] = palette![p + 1];
+        rgba[o + 2] = palette![p + 2];
+        rgba[o + 3] = trns !== null && index < trns.length ? trns[index] : 255;
         break;
       }
+    }
+  };
+
+  const passes = interlace === 1 ? ADAM7 : ([[0, 0, 1, 1]] as const);
+  let pos = 0;
+  for (const [x0, y0, dx, dy] of passes) {
+    const passWidth = Math.ceil((width - x0) / dx);
+    const passHeight = Math.ceil((height - y0) / dy);
+    if (passWidth <= 0 || passHeight <= 0) continue;
+    const rowBytes = Math.ceil((passWidth * bitsPerPixel) / 8);
+    const unfiltered = unfilterRows(raw, pos, rowBytes, passHeight, bpp);
+    pos = unfiltered.pos;
+    for (let py = 0; py < passHeight; py++) {
+      const row = unfiltered.data.subarray(py * rowBytes, (py + 1) * rowBytes);
+      const y = y0 + py * dy;
+      for (let px = 0; px < passWidth; px++) writePixel(row, px, (y * width + x0 + px * dx) * 4);
     }
   }
 
@@ -353,9 +386,31 @@ export class HeadlessImage {
 
   set src(value: string) {
     this.srcValue = value;
-    // Decode synchronously (headless has no async decode machinery; the
-    // decode-capture hook also needs the result before the creating call
-    // returns). DOM semantics kept for onload/onerror timing: asynchronous.
+    // A URL loads as a browser's <img> does: fetched (XMLHttpRequest: mirror,
+    // files), decoded off-thread, then onload. Babylon's particle flow maps
+    // set an https URL here.
+    if (!value.startsWith("data:")) {
+      this.complete = false;
+      loadUrlImage(
+        value,
+        false,
+        (image) => {
+          if (this.srcValue !== value) return;
+          this.decoded = image as DecodedImage;
+          this.width = this.naturalWidth = this.decoded.width;
+          this.height = this.naturalHeight = this.decoded.height;
+          this.complete = true;
+          this.onload?.();
+        },
+        (message, exception) => {
+          if (this.srcValue === value) this.onerror?.(exception ?? new Error(message));
+        },
+      );
+      return;
+    }
+    // A data: URI decodes synchronously (the decode-capture hook needs the
+    // result before the creating call returns). DOM semantics kept for
+    // onload/onerror timing: asynchronous.
     try {
       this.decoded = decodeDataUri(value);
       notifyDecodeCapture(value, this.decoded);
@@ -369,8 +424,23 @@ export class HeadlessImage {
   }
 
   decode(): Promise<void> {
-    if (this.decoded === null) decodeDataUri(this.srcValue); // throws if invalid
-    return Promise.resolve();
+    if (this.decoded !== null) return Promise.resolve();
+    if (this.srcValue.startsWith("data:")) {
+      decodeDataUri(this.srcValue); // throws if invalid
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const onload = this.onload;
+      const onerror = this.onerror;
+      this.onload = () => {
+        onload?.();
+        resolve();
+      };
+      this.onerror = (e) => {
+        onerror?.(e);
+        reject(e instanceof Error ? e : new Error(String(e)));
+      };
+    });
   }
 }
 

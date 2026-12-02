@@ -1,0 +1,128 @@
+/**
+ * The page around the canvas (platform/page-dom.ts and what it installs),
+ * headless and without network:
+ *
+ *   Worker:      a blob: worker answers a message and gets a transferred buffer
+ *   FileReader:  readAsArrayBuffer / readAsText / readAsDataURL, onload with event.target
+ *   <script>:    a classic inline script and a module script (importing a
+ *                file: module) appended to <head> run, then fire onload; a
+ *                failing one fires onerror
+ *   elements:    a <span> has attributes and a zero getBoundingClientRect;
+ *                getElementsByTagName("head") is <head>
+ *   rAF:         a global requestAnimationFrame when no XR pump is installed
+ *   others:      PointerEvent, screen.orientation, OffscreenCanvas (2D)
+ */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { installBrowserGlobals } from "../src/platform/browser-env.js";
+import { installCanvas2d } from "../src/platform/canvas-2d.js";
+import { configureMirror } from "../src/platform/mirror.js";
+import { installPageDom } from "../src/platform/page-dom.js";
+
+function fail(msg: string): never {
+  console.error(`PAGE-DOM SMOKE: FAIL (${msg})`);
+  process.exit(1);
+}
+
+type Any = Record<string, any>;
+
+function withTimeout<T>(promise: Promise<T>, what: string): Promise<T> {
+  return Promise.race([promise, new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${what}: timed out`)), 5000))]);
+}
+
+async function main(): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), "page-dom-smoke-"));
+  try {
+    configureMirror({ dir: join(dir, "mirror"), mode: "offline" });
+    installBrowserGlobals();
+    installCanvas2d();
+    await installPageDom(320, 200);
+    const G = globalThis as unknown as Any;
+
+    // Worker: blob URL, message round trip, transfer list.
+    const source = `self.onmessage = (e) => { const a = new Float32Array(e.data.buffer); self.postMessage({ sum: a.reduce((x, y) => x + y, 0), buffer: a.buffer }, [a.buffer]); };`;
+    const worker = new G.Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
+    const buffer = new Float32Array([1, 2, 3.5]).buffer;
+    const reply = await withTimeout(
+      new Promise<Any>((resolve) => {
+        worker.onmessage = (e: Any) => resolve(e.data);
+        worker.postMessage({ buffer }, [buffer]);
+      }),
+      "Worker",
+    );
+    worker.terminate();
+    if (reply.sum !== 6.5 || reply.buffer.byteLength !== 12) fail(`Worker answered ${JSON.stringify(reply)}`);
+    console.log("[page-dom] Worker: ok");
+
+    // FileReader, its handlers reading event.target.result.
+    const read = (how: string): Promise<unknown> =>
+      withTimeout(
+        new Promise((resolve, reject) => {
+          const reader = new G.FileReader();
+          reader.onload = (e: Any) => resolve(e.target.result);
+          reader.onerror = () => reject(new Error(`FileReader ${how} failed`));
+          reader[how](new Blob(["hello"], { type: "text/plain" }));
+        }),
+        `FileReader ${how}`,
+      );
+    const bytes = (await read("readAsArrayBuffer")) as ArrayBuffer;
+    if (bytes.byteLength !== 5) fail(`readAsArrayBuffer: ${bytes.byteLength} bytes`);
+    if ((await read("readAsText")) !== "hello") fail("readAsText");
+    if ((await read("readAsDataURL")) !== "data:text/plain;base64,aGVsbG8=") fail("readAsDataURL");
+    console.log("[page-dom] FileReader: ok");
+
+    // <script> elements appended to <head>.
+    const append = (setup: (script: Any) => void): Promise<string> =>
+      withTimeout(
+        new Promise((resolve) => {
+          const script = G.document.createElement("script");
+          setup(script);
+          script.onload = () => resolve("load");
+          script.onerror = () => resolve("error");
+          G.document.getElementsByTagName("head")[0].appendChild(script);
+        }),
+        "script",
+      );
+    if ((await append((s) => (s.innerText = "globalThis.__classicRan = 41 + 1;"))) !== "load" || G.__classicRan !== 42) fail("classic inline script");
+    const moduleFile = join(dir, "answer.mjs");
+    writeFileSync(moduleFile, "export default 7;");
+    const moduleCode = `import answer from ${JSON.stringify(pathToFileURL(moduleFile).href)}; globalThis.__moduleRan = answer * 6;`;
+    const outcome = await append((s) => {
+      s.setAttribute("type", "module");
+      s.innerText = moduleCode;
+    });
+    if (outcome !== "load" || G.__moduleRan !== 42) fail(`module script: ${outcome}, ${G.__moduleRan}`);
+    if ((await append((s) => (s.innerText = "throw new Error('expected');"))) !== "error") fail("a failing script fired no onerror");
+    console.log("[page-dom] <script>: ok");
+
+    // Elements.
+    const span = G.document.createElement("span");
+    span.setAttribute("type", "x");
+    if (span.getAttribute("type") !== "x" || span.getBoundingClientRect().width !== 0) fail("element stub");
+    if (G.document.getElementsByTagName("head")[0] !== G.document.head) fail("getElementsByTagName(head)");
+    console.log("[page-dom] elements: ok");
+
+    // Headless rAF and the others.
+    const time = await withTimeout(new Promise<number>((resolve) => G.requestAnimationFrame(resolve)), "requestAnimationFrame");
+    if (typeof time !== "number") fail("requestAnimationFrame");
+    const pointer = new G.PointerEvent("pointerdown", { pointerId: 3, pointerType: "touch", clientX: 10 });
+    if (pointer.pointerId !== 3 || pointer.pointerType !== "touch" || pointer.offsetX !== 10) fail("PointerEvent");
+    if (G.screen.orientation.angle !== 0) fail("screen.orientation");
+    const offscreen = new G.OffscreenCanvas(8, 4);
+    if (offscreen.getContext("2d") === null || offscreen.getContext("webgl2") !== null) fail("OffscreenCanvas contexts");
+    const blob = (await offscreen.convertToBlob()) as Blob;
+    if (blob.type !== "image/png" || blob.size === 0) fail("OffscreenCanvas.convertToBlob");
+    console.log("[page-dom] rAF, PointerEvent, screen, OffscreenCanvas: ok");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  console.log("PAGE-DOM SMOKE: PASS");
+  process.exit(0);
+}
+
+main().catch((err: unknown) => {
+  console.error(err);
+  fail("exception");
+});
