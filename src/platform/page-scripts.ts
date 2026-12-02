@@ -89,7 +89,7 @@ async function localize(code: string, base: string, seen: Map<string, string>): 
 }
 
 /** A remote module and what it imports, cached; returns the cached file. */
-async function cacheModule(url: string, seen: Map<string, string> = new Map()): Promise<string> {
+export async function cacheModule(url: string, seen: Map<string, string> = new Map()): Promise<string> {
   const known = seen.get(url);
   if (known !== undefined) return known;
   const file = cachePath(new URL(url));

@@ -4,7 +4,9 @@
  *
  *   Worker:      a blob: worker answers a message and gets a transferred buffer;
  *                it sees no Node globals; importScripts of an https URL is
- *                served by the page's mirror (offline here)
+ *                served by the page's mirror (offline here); a module worker
+ *                imports its file: script and what it imports; a worker's fetch
+ *                resolves relative URLs and goes through the mirror
  *   FileReader:  readAsArrayBuffer / readAsText / readAsDataURL, onload with event.target
  *   <script>:    a classic inline script (one probing for Node sees a web page,
  *                its var and function still globals) and a module script (importing a
@@ -90,6 +92,27 @@ async function main(): Promise<void> {
     importer.terminate();
     if (imported !== 42) fail(`importScripts from the mirror gave ${String(imported)}`);
     console.log("[page-dom] Worker importScripts through the mirror: ok");
+
+    // A module worker (Babylon's USD importer): an ES module with a relative import and import.meta.
+    writeFileSync(join(dir, "answer.mjs"), "export const answer = 7;");
+    writeFileSync(
+      join(dir, "module-worker.mjs"),
+      'import { answer } from "./answer.mjs"; self.onmessage = async () => { const near = await (await fetch("answer.mjs")).text(); ' +
+        'const remote = await (await fetch("https://scripts.example.test/lib.js")).text(); ' +
+        'self.postMessage(answer * 6 + "|" + import.meta.url.endsWith("module-worker.mjs") + "|" + near.includes("answer") + "|" + remote.includes("libAnswer") + "|" + location.pathname.endsWith("/module-worker.mjs")); };',
+    );
+    const moduleWorker = new G.Worker(pathToFileURL(join(dir, "module-worker.mjs")).href, { type: "module" });
+    const moduleReply = await withTimeout(
+      new Promise<unknown>((resolve, reject) => {
+        moduleWorker.onmessage = (e: Any) => resolve(e.data);
+        moduleWorker.onerror = (e: Any) => reject(new Error(e.message));
+        moduleWorker.postMessage(0);
+      }),
+      "module Worker",
+    );
+    moduleWorker.terminate();
+    if (moduleReply !== "42|true|true|true|true") fail(`a module worker answered ${String(moduleReply)} (import, import.meta, relative fetch, fetch through the mirror, location.pathname)`);
+    console.log("[page-dom] module Worker: ok");
 
     // FileReader, its handlers reading event.target.result.
     const read = (how: string): Promise<unknown> =>
