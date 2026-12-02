@@ -10,17 +10,20 @@
  *     close(), location, navigator
  *   - importScripts, synchronous as on the web: blob: texts referenced by the
  *     script are handed over at start, file: URLs and paths are read, http(s)
- *     URLs are fetched by a short child process
+ *     URLs are fetched by a short child process through the page's mirror
+ *     (mirror.ts: XR_NET, cached copies)
  *   - fetch() that also answers file: URLs (decoders fetch their .wasm)
- *   - no CommonJS globals (module, exports, require), as in a browser worker:
- *     UMD bundles then set their global
+ *   - no Node globals (process, module, exports, require), as in a browser
+ *     worker: UMD bundles set their global, Emscripten takes its worker path
  * Messages and transfer lists go through worker_threads unchanged. An error
  * in the worker reaches the page as an "error" event, never as a crash.
  */
 import { readFileSync } from "node:fs";
 import { resolveObjectURL } from "node:buffer";
+import { extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker as ThreadWorker, type Transferable } from "node:worker_threads";
+import { mirrorOptions } from "./mirror.js";
 
 /** Runs inside the thread: makes a worker scope, then evaluates the script. */
 const BOOTSTRAP = `
@@ -29,10 +32,13 @@ const { parentPort, workerData } = nodeRequire("node:worker_threads");
 const { readFileSync } = nodeRequire("node:fs");
 const { fileURLToPath } = nodeRequire("node:url");
 const vm = nodeRequire("node:vm");
-// An eval worker sees CommonJS's module, exports and require as globals; a
-// browser worker has none. UMD bundles (Babylon's babylon.ktx2Decoder.js)
-// took their CommonJS branch and never set their global (KTX2DECODER).
-for (const name of ["module", "exports", "require", "__filename", "__dirname"]) delete globalThis[name];
+const nodeProcess = process;
+// A browser worker has no Node globals. With them, UMD bundles (Babylon's
+// babylon.ktx2Decoder.js) took their CommonJS branch and never set their
+// global (KTX2DECODER), and Emscripten decoders (Draco, Basis) took their
+// Node path; without process they take the web-worker path, which fetches
+// their .wasm (file: URLs answered below) or gets the binary passed in.
+for (const name of ["module", "exports", "require", "__filename", "__dirname", "process"]) delete globalThis[name];
 const listeners = new Set();
 globalThis.self = globalThis;
 globalThis.location = { href: workerData.href };
@@ -40,15 +46,24 @@ globalThis.navigator ??= { userAgent: "node-openxr", hardwareConcurrency: 1 };
 globalThis.postMessage = (data, transfer) => parentPort.postMessage(data, Array.isArray(transfer) ? transfer : transfer?.transfer);
 globalThis.addEventListener = (type, fn) => { if (type === "message") listeners.add(fn); };
 globalThis.removeEventListener = (type, fn) => { if (type === "message") listeners.delete(fn); };
-globalThis.close = () => process.exit(0);
+globalThis.close = () => nodeProcess.exit(0);
 const sources = workerData.sources;
-const FETCH_SYNC = "fetch(process.argv[1]).then(async (r) => { if (!r.ok) throw new Error(r.status + ' ' + process.argv[1]); process.stdout.write(await r.text()); })";
+// The page's mirror policy (XR_NET, the mirror copy, the timeout fallback):
+// the child loads the platform's mirror.js and hands the script back on fd 3,
+// apart from anything the platform logs.
+const FETCH_SYNC = "const [url, options, mirror] = process.argv.slice(1); const m = await import(mirror); m.configureMirror(JSON.parse(options)); " +
+  "const r = await m.fetchRemote(new URL(url), { method: 'GET', headers: {}, timeoutMs: 0, signal: new AbortController().signal }); " +
+  "if (r.status < 200 || r.status > 299) throw new Error(r.status + ' ' + url); (await import('node:fs')).writeSync(3, r.bytes);";
 function scriptSync(url) {
   if (sources[url] !== undefined) return sources[url];
   if (/^https?:/.test(url)) {
-    const run = nodeRequire("node:child_process").spawnSync(process.execPath, ["-e", FETCH_SYNC, url], { encoding: "utf8", maxBuffer: 64 << 20 });
-    if (run.status !== 0) throw new Error("importScripts " + url + ": " + run.stderr.trim().split("\\n").pop());
-    return run.stdout;
+    const { execArgv, mirror, options } = workerData.fetch;
+    const run = nodeRequire("node:child_process").spawnSync(nodeProcess.execPath, [...execArgv, "--input-type=module", "-e", FETCH_SYNC, url, JSON.stringify(options), mirror], {
+      stdio: ["ignore", "ignore", "pipe", "pipe"],
+      maxBuffer: 64 << 20,
+    });
+    if (run.status !== 0) throw new Error("importScripts " + url + ": " + String(run.stderr).trim().split("\\n").pop());
+    return run.output[3].toString("utf8");
   }
   return readFileSync(url.startsWith("file:") ? fileURLToPath(url) : url, "utf8");
 }
@@ -103,7 +118,9 @@ export class WebWorker extends EventTarget {
       const sources: Record<string, string> = {};
       for (const m of script.matchAll(/blob:[^"'\s)]+/g)) sources[m[0]] = await scriptText(m[0]).catch(() => "");
       if (this.#terminated) return;
-      const thread = new ThreadWorker(BOOTSTRAP, { eval: true, workerData: { href, script, sources } });
+      // Fetching http(s) scripts: the mirror module beside this one (run from source by tsx: the same loader flags).
+      const fetch = { execArgv: process.execArgv, mirror: new URL(`./mirror${extname(fileURLToPath(import.meta.url))}`, import.meta.url).href, options: mirrorOptions() };
+      const thread = new ThreadWorker(BOOTSTRAP, { eval: true, workerData: { href, script, sources, fetch } });
       thread.unref();
       thread.on("message", (data: unknown) => this.#dispatch("message", { data }));
       thread.on("error", (error: Error) => this.#dispatch("error", { message: error.message, error }));

@@ -3,7 +3,8 @@
  * headless and without network:
  *
  *   Worker:      a blob: worker answers a message and gets a transferred buffer;
- *                it sees no CommonJS globals
+ *                it sees no Node globals; importScripts of an https URL is
+ *                served by the page's mirror (offline here)
  *   FileReader:  readAsArrayBuffer / readAsText / readAsDataURL, onload with event.target
  *   <script>:    a classic inline script and a module script (importing a
  *                file: module) appended to <head> run, then fire onload; a
@@ -31,7 +32,7 @@ import { installBrowserGlobals } from "../src/platform/browser-env.js";
 import { installCanvas2d } from "../src/platform/canvas-2d.js";
 import { createHeadlessCanvas } from "../src/platform/headless-canvas.js";
 import { decodeImage, installImagePolyfills } from "../src/platform/image-polyfill.js";
-import { configureMirror } from "../src/platform/mirror.js";
+import { configureMirror, writeMirror } from "../src/platform/mirror.js";
 import { installPageDom } from "../src/platform/page-dom.js";
 import { installXmlHttpRequest } from "../src/platform/xhr.js";
 
@@ -56,7 +57,7 @@ async function main(): Promise<void> {
     const G = globalThis as unknown as Any;
 
     // Worker: blob URL, message round trip, transfer list.
-    const source = `self.onmessage = (e) => { const a = new Float32Array(e.data.buffer); self.postMessage({ sum: a.reduce((x, y) => x + y, 0), cjs: [typeof module, typeof exports, typeof require].join(","), buffer: a.buffer }, [a.buffer]); };`;
+    const source = `self.onmessage = (e) => { const a = new Float32Array(e.data.buffer); self.postMessage({ sum: a.reduce((x, y) => x + y, 0), cjs: [typeof module, typeof exports, typeof require, typeof process].join(","), buffer: a.buffer }, [a.buffer]); };`;
     const worker = new G.Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
     const buffer = new Float32Array([1, 2, 3.5]).buffer;
     const reply = await withTimeout(
@@ -68,9 +69,26 @@ async function main(): Promise<void> {
     );
     worker.terminate();
     if (reply.sum !== 6.5 || reply.buffer.byteLength !== 12) fail(`Worker answered ${JSON.stringify(reply)}`);
-    // No CommonJS globals, as in a browser worker: a UMD bundle must take its global branch.
-    if (reply.cjs !== "undefined,undefined,undefined") fail(`the worker sees CommonJS globals (module, exports, require: ${reply.cjs})`);
+    // No Node globals, as in a browser worker: UMD takes its global branch, Emscripten its worker path.
+    if (reply.cjs !== "undefined,undefined,undefined,undefined") fail(`the worker sees Node globals (module, exports, require, process: ${reply.cjs})`);
     console.log("[page-dom] Worker: ok");
+
+    // importScripts(https://...) goes through the mirror, as the page's own requests do.
+    await writeMirror(new URL("https://scripts.example.test/lib.js"), new TextEncoder().encode("self.libAnswer = 42;"));
+    const importer = new G.Worker(
+      URL.createObjectURL(new Blob(['self.onmessage = () => { importScripts("https://scripts.example.test/lib.js"); self.postMessage(self.libAnswer); };'])),
+    );
+    const imported = await withTimeout(
+      new Promise<unknown>((resolve, reject) => {
+        importer.onmessage = (e: Any) => resolve(e.data);
+        importer.onerror = (e: Any) => reject(new Error(e.message));
+        importer.postMessage(0);
+      }),
+      "Worker importScripts",
+    );
+    importer.terminate();
+    if (imported !== 42) fail(`importScripts from the mirror gave ${String(imported)}`);
+    console.log("[page-dom] Worker importScripts through the mirror: ok");
 
     // FileReader, its handlers reading event.target.result.
     const read = (how: string): Promise<unknown> =>
