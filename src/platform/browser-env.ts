@@ -8,6 +8,7 @@
  */
 import { pathToFileURL } from "node:url";
 import { documentShim } from "./headless-canvas.js";
+import { installWindowAsGlobal } from "./window-global.js";
 
 /** What a browser app passes to `new Engine(canvas)` (an HTMLCanvasElement). */
 export type AppCanvas = ConstructorParameters<typeof import("@babylonjs/core").Engine>[0];
@@ -17,16 +18,7 @@ export function installBrowserGlobals(): void {
   const G = globalThis as Record<string, unknown>;
   G.self ??= globalThis;
   G.navigator ??= { userAgent: "node-openxr", maxTouchPoints: 0, hardwareConcurrency: 1 };
-  G.window ??= {
-    addEventListener(): void {
-      /* no-op */
-    },
-    removeEventListener(): void {
-      /* no-op */
-    },
-    matchMedia: () => ({ matches: false, addEventListener(): void {} }),
-    devicePixelRatio: 1,
-  };
+  installWindowAsGlobal(1, 1);
   documentShim();
 }
 

@@ -15,6 +15,7 @@
  *    handful of no-op-able methods on it)
  */
 import { debugLogger } from "../log.js";
+import { installWindowAsGlobal } from "./window-global.js";
 
 const pumpDebugLog = debugLogger("input", "pump:debug");
 
@@ -165,13 +166,8 @@ export function installIwerEnvShims(): void {
       },
     };
   }
-  if (globals.window === undefined) {
-    // A real EventTarget satisfies IWER's session-end event dispatch.
-    globals.window = Object.assign(new EventTarget(), {
-      innerWidth: 1344,
-      innerHeight: 1512,
-    });
-  }
+  // window is the global object, with a real EventTarget for IWER's session-end event dispatch.
+  installWindowAsGlobal(1344, 1512);
   // IWER references these identifiers unguarded in installRuntime
   // (XRDevice.installRuntime does getOwnPropertyDescriptor(navigator, "xr")).
   // navigator only exists as a global from Node 21+ — older runtimes need it.

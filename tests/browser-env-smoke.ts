@@ -2,6 +2,8 @@
  * The browser environment around a renderer's canvas (platform/browser-env.ts),
  * headless and without network:
  *
+ *   - window is the global object: a page's window.foo is the global foo,
+ *     and events dispatched on window reach its listeners
  *   - the canvas is in the page: its parentElement is document.body, which
  *     contains it (pages host overlays there: Babylon's coastal cliff test
  *     styles canvas.parentElement)
@@ -22,6 +24,16 @@ async function main(): Promise<void> {
   if (!body.contains(canvas)) fail("document.body does not contain the canvas");
   if (typeof body.style !== "object") fail("document.body has no style");
   console.log("[browser-env] canvas in document.body: ok");
+
+  const G = globalThis as unknown as Record<string, any>;
+  if (G.window !== globalThis) fail("window is not the global object");
+  G.window.pageValue = 42;
+  if ((0, eval)("pageValue") !== 42) fail("window.pageValue is not the global pageValue");
+  let heard = false;
+  G.window.addEventListener("resize", () => (heard = true));
+  G.window.dispatchEvent(new Event("resize"));
+  if (!heard) fail("an event dispatched on window did not reach its listener");
+  console.log("[browser-env] window is the global object: ok");
   console.log("BROWSER-ENV SMOKE: PASS");
   process.exit(0);
 }
