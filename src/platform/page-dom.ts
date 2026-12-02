@@ -2,7 +2,9 @@
  * The rest of a browser page that Babylon.js content touches beyond the
  * canvas, installed by installBrowserEnvironment (browser-env.ts):
  *
- *   - document.createElement of a non-canvas tag: a layout-less element with
+ *   - document.createElement("img"): the platform's Image (image-polyfill.ts),
+ *     which loads and decodes; 2D contexts draw it (canvas-2d.ts)
+ *   - document.createElement of another non-canvas tag: a layout-less element with
  *     attributes, children, style, classList and a zero getBoundingClientRect.
  *     Babylon's GetFontOffset (GUI text) measures a <span>/<div> with it, gets
  *     zeros, and falls back to canvas metrics; script loading sets "type"
@@ -176,7 +178,14 @@ export async function installPageDom(width: number, height: number): Promise<voi
   const G = globalThis as Record<string, unknown>;
   const doc = G.document as Element;
   const createElement = (doc.createElement as (tag: string) => unknown).bind(doc);
-  doc.createElement = (tag: string) => (String(tag).toLowerCase() === "canvas" ? createElement(tag) : createElementStub(tag));
+  doc.createElement = (tag: string) => {
+    const name = String(tag).toLowerCase();
+    if (name === "canvas") return createElement(tag);
+    // An <img> that loads, as Babylon's createCanvasImage() expects (GUI's Image control): the platform's Image.
+    const ImageClass = G.Image as (new () => unknown) | undefined;
+    if (name === "img" && typeof ImageClass === "function") return new ImageClass();
+    return createElementStub(tag);
+  };
   doc.head ??= createElementStub("head");
   const byTag = doc.getElementsByTagName as ((tag: string) => unknown[]) | undefined;
   doc.getElementsByTagName = (tag: string) => {

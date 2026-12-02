@@ -11,7 +11,8 @@
  *                getElementsByTagName("head") is <head>
  *   rAF:         a global requestAnimationFrame when no XR pump is installed
  *   others:      PointerEvent, screen.orientation, OffscreenCanvas (2D)
- *   images:      createImageBitmap's result is an ImageBitmap (instanceof)
+ *   images:      createImageBitmap's result is an ImageBitmap (instanceof);
+ *                createElement("img") loads; a 2D context draws it and an ImageBitmap
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -123,6 +124,34 @@ async function main(): Promise<void> {
     const decoded = await G.createImageBitmap(await offscreen.convertToBlob());
     if (typeof G.ImageBitmap !== "function" || !(decoded instanceof G.ImageBitmap) || decoded.width !== 8) fail("createImageBitmap result is not an ImageBitmap");
     console.log("[page-dom] ImageBitmap: ok");
+
+    // <img> from createElement loads a PNG, and a 2D context draws it and the bitmap.
+    const redCanvas = new G.OffscreenCanvas(2, 2);
+    const redContext = redCanvas.getContext("2d");
+    redContext.fillStyle = "#ff0000";
+    redContext.fillRect(0, 0, 2, 2);
+    const redPng = Buffer.from(await (await redCanvas.convertToBlob()).arrayBuffer()).toString("base64");
+    const img = G.document.createElement("img");
+    if (!(img instanceof G.Image)) fail("createElement(img) is not the platform's Image");
+    await withTimeout(
+      new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = (e: unknown) => reject(new Error(String(e)));
+        img.src = `data:image/png;base64,${redPng}`;
+      }),
+      "img load",
+    );
+    const target = G.document.createElement("canvas");
+    target.width = 4;
+    target.height = 2;
+    const context = target.getContext("2d");
+    context.drawImage(img, 0, 0);
+    const redBitmap = await G.createImageBitmap(new Blob([Buffer.from(redPng, "base64")], { type: "image/png" }));
+    context.drawImage(redBitmap, 2, 0, 2, 2);
+    const drawn = context.getImageData(0, 0, 4, 2).data;
+    if (!(drawn[0] === 255 && drawn[1] === 0 && drawn[3] === 255)) fail(`drawImage(<img>) drew ${Array.from(drawn.subarray(0, 4)).join(",")}`);
+    if (drawn[2 * 4 + 3] !== 255) fail("drawImage(ImageBitmap) drew nothing");
+    console.log("[page-dom] <img> load and drawImage: ok");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
