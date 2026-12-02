@@ -4,7 +4,8 @@
  *
  *   Worker:      a blob: worker answers a message and gets a transferred buffer;
  *                it sees no Node globals; importScripts of an https URL is
- *                served by the page's mirror (offline here); a module worker
+ *                served by the page's mirror (offline here), as is the page's
+ *                own fetch() of it; a module worker
  *                imports its file: script and what it imports; a worker's fetch
  *                resolves relative URLs and goes through the mirror
  *   FileReader:  readAsArrayBuffer / readAsText / readAsDataURL, onload with event.target
@@ -99,6 +100,11 @@ async function main(): Promise<void> {
     importer.terminate();
     if (imported !== 42) fail(`importScripts from the mirror gave ${String(imported)}`);
     console.log("[page-dom] Worker importScripts through the mirror: ok");
+
+    // The page's fetch() of an https URL goes through the mirror too (offline here).
+    const fetched = await withTimeout((async () => await (await G.fetch("https://scripts.example.test/lib.js")).text())(), "page fetch");
+    if (!String(fetched).includes("libAnswer")) fail(`the page's fetch through the mirror gave ${String(fetched)}`);
+    console.log("[page-dom] page fetch through the mirror: ok");
 
     // A module worker (Babylon's USD importer): an ES module with a relative import and import.meta.
     writeFileSync(join(dir, "answer.mjs"), "export const answer = 7;");

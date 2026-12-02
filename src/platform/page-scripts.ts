@@ -26,8 +26,9 @@
  *     import.meta.url stays the cached file's URL: Emscripten builds that
  *     also run under Node call createRequire(import.meta.url).
  *
- * fetch() also answers file: URLs, as in workers (web-worker.ts): a web
- * Emscripten module fetches its .wasm next to itself.
+ * The page's fetch() answers file: URLs, as in workers (web-worker.ts): a web
+ * Emscripten module fetches its .wasm next to itself; and sends http(s) GETs
+ * through the mirror, as the platform's XMLHttpRequest does.
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -181,20 +182,46 @@ export function runAppendedScripts(parent: Record<string, unknown> | undefined):
   parent.__runsScripts = true;
 }
 
-/** fetch() of file: URLs from disk; everything else goes to Node's fetch. */
+/**
+ * The page's fetch(), as the platform's XMLHttpRequest loads: relative URLs
+ * resolve against the page's location, file: URLs are read from disk, and
+ * http(s) GETs go through the mirror (XR_NET: offline, cached copies; a
+ * snippet fetching a font definition hung on a slow network). Anything else,
+ * and requests with a body, go to Node's fetch.
+ */
 export function fetchFileUrls(): void {
   const G = globalThis as unknown as { fetch: typeof fetch & { __fileUrls?: boolean } };
   if (G.fetch.__fileUrls === true) return;
   const nodeFetch = G.fetch;
-  const fileFetch = (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
-    const url = String(input instanceof Request ? input.url : input);
-    if (!url.startsWith("file:")) return nodeFetch(input, init);
-    const type = url.endsWith(".wasm") ? "application/wasm" : /\.m?js$/.test(url) ? "text/javascript" : "application/octet-stream";
+  const pageFetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+    const raw = String(input instanceof Request ? input.url : input);
+    let url: URL;
     try {
-      return Promise.resolve(new Response(readFileSync(fileURLToPath(url)), { headers: { "content-type": type } }));
-    } catch (err) {
-      return Promise.reject(new TypeError(`fetch ${url}: ${err instanceof Error ? err.message : String(err)}`));
+      url = new URL(raw, pageUrl());
+    } catch {
+      return await nodeFetch(input, init);
     }
+    const type = url.pathname.endsWith(".wasm") ? "application/wasm" : /\.m?js$/.test(url.pathname) ? "text/javascript" : "application/octet-stream";
+    if (url.protocol === "file:") {
+      try {
+        return new Response(readFileSync(fileURLToPath(url)), { headers: { "content-type": type } });
+      } catch (err) {
+        throw new TypeError(`fetch ${url.href}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    if (!/^https?:$/.test(url.protocol) || method !== "GET" || init?.body != null) return await nodeFetch(input instanceof Request ? input : url.href, init);
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined) ?? new AbortController().signal;
+    let response;
+    try {
+      response = await fetchRemote(url, { method: "GET", headers: {}, timeoutMs: 0, signal });
+    } catch (err) {
+      throw new TypeError(`fetch ${url.href}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const headers = new Headers([...response.headers]);
+    if (!headers.has("content-type")) headers.set("content-type", type);
+    const body = response.status === 204 || response.status === 304 ? null : response.bytes;
+    return new Response(body, { status: response.status, statusText: response.statusText, headers });
   };
-  G.fetch = Object.assign(fileFetch, { __fileUrls: true });
+  G.fetch = Object.assign(pageFetch, { __fileUrls: true });
 }
