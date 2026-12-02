@@ -4,7 +4,10 @@
  * offline without changing app code. Used by the platform's XMLHttpRequest.
  *
  * A remote URL maps to `<dir>/<host>/<path>` (dir: `mirror/` in the working
- * directory, i.e. the package root). Policy (XR_NET, see config.ts):
+ * directory, i.e. the package root). When one URL's path is a prefix of
+ * another's (a snippet's /AUI9JK and /AUI9JK/2), the shorter one's file
+ * moves to `<path>/__self` so the longer one's directory can exist; reads
+ * look there when the path is a directory. Policy (XR_NET, see config.ts):
  *
  *   auto     network first; a successful GET is written through to the
  *            mirror; on a network error, timeout or 5xx the mirror copy is
@@ -70,9 +73,13 @@ export function mirrorPath(url: URL, dir = options.dir): string {
   return join(dir, host.toLowerCase(), ...segments);
 }
 
+/** Where a URL whose mirror path is a directory keeps its own copy. */
+const SELF = "__self";
+
 /** The mirror copy of `url`, or null. */
 export async function readMirror(url: URL): Promise<{ bytes: Uint8Array; modified: Date } | null> {
-  const file = mirrorPath(url);
+  let file = mirrorPath(url);
+  if ((await stat(file).catch(() => null))?.isDirectory() === true) file = join(file, SELF);
   try {
     const [bytes, info] = await Promise.all([readFile(file), stat(file)]);
     return { bytes, modified: info.mtime };
@@ -83,10 +90,29 @@ export async function readMirror(url: URL): Promise<{ bytes: Uint8Array; modifie
 
 let tmpCounter = 0;
 
+/** mkdir -p, where a file in the way (a shorter URL's copy) moves to <that path>/__self. */
+async function makeDirectory(path: string): Promise<void> {
+  try {
+    await mkdir(path, { recursive: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST" && (err as NodeJS.ErrnoException).code !== "ENOTDIR") throw err;
+    // Find the file in the way: the deepest existing ancestor that is not a directory.
+    let blocker = path;
+    while ((await stat(blocker).catch(() => null)) === null) blocker = dirname(blocker);
+    if ((await stat(blocker)).isDirectory()) throw err;
+    const moved = `${blocker}.tmp-${process.pid}-${++tmpCounter}`;
+    await rename(blocker, moved);
+    await mkdir(blocker, { recursive: true });
+    await rename(moved, join(blocker, SELF));
+    await mkdir(path, { recursive: true });
+  }
+}
+
 /** Stores `bytes` as the mirror copy of `url` (atomic: temp file + rename). */
 export async function writeMirror(url: URL, bytes: Uint8Array): Promise<void> {
-  const file = mirrorPath(url);
-  await mkdir(dirname(file), { recursive: true });
+  let file = mirrorPath(url);
+  await makeDirectory(dirname(file));
+  if ((await stat(file).catch(() => null))?.isDirectory() === true) file = join(file, SELF);
   // Unique per write: concurrent requests for the same URL (Babylon issues
   // some twice) must not share — and rename away — one temp file.
   const tmp = `${file}.tmp-${process.pid}-${++tmpCounter}`;

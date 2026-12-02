@@ -8,14 +8,16 @@
  *            fall back to the mirror copy
  *   offline: mirror only (a missing copy is an error, no network attempted)
  *   online:  network only (server down = error even with a mirror copy)
- *   paths:   "%2E%2E" segments cannot escape the mirror directory
+ *   paths:   "%2E%2E" segments cannot escape the mirror directory; a URL
+ *            whose path is a prefix of another's (/s/AUI9JK, /s/AUI9JK/2)
+ *            keeps its copy either way round
  */
 import { createServer, type Server } from "node:http";
 import { mkdtempSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeXMLHttpRequest } from "../src/platform/xhr.js";
-import { configureMirror, mirrorPath } from "../src/platform/mirror.js";
+import { configureMirror, mirrorPath, readMirror, writeMirror } from "../src/platform/mirror.js";
 
 function fail(msg: string): never {
   console.error(`MIRROR SMOKE: FAIL (${msg})`);
@@ -124,6 +126,20 @@ async function main(): Promise<void> {
   const sneaky = mirrorPath(new URL("http://h/a/%2E%2E/%2E%2E/%2E%2E/etc/passwd?x=../y"), dir);
   if (!sneaky.startsWith(join(dir, "h"))) fail(`path escapes the mirror: ${sneaky}`);
   console.log(`[smoke] traversal-safe path: ${sneaky.slice(dir.length)}`);
+
+  // A path that is both a file and a directory: snippet ids with and without a version.
+  const text = async (u: string): Promise<string | undefined> => {
+    const copy = await readMirror(new URL(u));
+    return copy === null ? undefined : new TextDecoder().decode(copy.bytes);
+  };
+  const enc = (t: string): Uint8Array => new TextEncoder().encode(t);
+  await writeMirror(new URL("http://s/AUI9JK"), enc("v0"));
+  await writeMirror(new URL("http://s/AUI9JK/2"), enc("v2"));
+  await writeMirror(new URL("http://s/B/1"), enc("b1"));
+  await writeMirror(new URL("http://s/B"), enc("b0"));
+  const got = [await text("http://s/AUI9JK"), await text("http://s/AUI9JK/2"), await text("http://s/B"), await text("http://s/B/1")].join(",");
+  if (got !== "v0,v2,b0,b1") fail(`file and directory at one path: read back ${got}`);
+  console.log("[smoke] a path that is both a file and a directory: both copies kept");
 
   rmSync(dir, { recursive: true, force: true });
   console.log("MIRROR SMOKE: PASS");
