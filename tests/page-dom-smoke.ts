@@ -2,7 +2,8 @@
  * The page around the canvas (platform/page-dom.ts and what it installs),
  * headless and without network:
  *
- *   Worker:      a blob: worker answers a message and gets a transferred buffer
+ *   Worker:      a blob: worker answers a message and gets a transferred buffer;
+ *                it sees no CommonJS globals
  *   FileReader:  readAsArrayBuffer / readAsText / readAsDataURL, onload with event.target
  *   <script>:    a classic inline script and a module script (importing a
  *                file: module) appended to <head> run, then fire onload; a
@@ -55,7 +56,7 @@ async function main(): Promise<void> {
     const G = globalThis as unknown as Any;
 
     // Worker: blob URL, message round trip, transfer list.
-    const source = `self.onmessage = (e) => { const a = new Float32Array(e.data.buffer); self.postMessage({ sum: a.reduce((x, y) => x + y, 0), buffer: a.buffer }, [a.buffer]); };`;
+    const source = `self.onmessage = (e) => { const a = new Float32Array(e.data.buffer); self.postMessage({ sum: a.reduce((x, y) => x + y, 0), cjs: [typeof module, typeof exports, typeof require].join(","), buffer: a.buffer }, [a.buffer]); };`;
     const worker = new G.Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
     const buffer = new Float32Array([1, 2, 3.5]).buffer;
     const reply = await withTimeout(
@@ -67,6 +68,8 @@ async function main(): Promise<void> {
     );
     worker.terminate();
     if (reply.sum !== 6.5 || reply.buffer.byteLength !== 12) fail(`Worker answered ${JSON.stringify(reply)}`);
+    // No CommonJS globals, as in a browser worker: a UMD bundle must take its global branch.
+    if (reply.cjs !== "undefined,undefined,undefined") fail(`the worker sees CommonJS globals (module, exports, require: ${reply.cjs})`);
     console.log("[page-dom] Worker: ok");
 
     // FileReader, its handlers reading event.target.result.

@@ -12,6 +12,8 @@
  *     script are handed over at start, file: URLs and paths are read, http(s)
  *     URLs are fetched by a short child process
  *   - fetch() that also answers file: URLs (decoders fetch their .wasm)
+ *   - no CommonJS globals (module, exports, require), as in a browser worker:
+ *     UMD bundles then set their global
  * Messages and transfer lists go through worker_threads unchanged. An error
  * in the worker reaches the page as an "error" event, never as a crash.
  */
@@ -22,10 +24,15 @@ import { Worker as ThreadWorker, type Transferable } from "node:worker_threads";
 
 /** Runs inside the thread: makes a worker scope, then evaluates the script. */
 const BOOTSTRAP = `
-const { parentPort, workerData } = require("node:worker_threads");
-const { readFileSync } = require("node:fs");
-const { fileURLToPath } = require("node:url");
-const vm = require("node:vm");
+const nodeRequire = require;
+const { parentPort, workerData } = nodeRequire("node:worker_threads");
+const { readFileSync } = nodeRequire("node:fs");
+const { fileURLToPath } = nodeRequire("node:url");
+const vm = nodeRequire("node:vm");
+// An eval worker sees CommonJS's module, exports and require as globals; a
+// browser worker has none. UMD bundles (Babylon's babylon.ktx2Decoder.js)
+// took their CommonJS branch and never set their global (KTX2DECODER).
+for (const name of ["module", "exports", "require", "__filename", "__dirname"]) delete globalThis[name];
 const listeners = new Set();
 globalThis.self = globalThis;
 globalThis.location = { href: workerData.href };
@@ -39,7 +46,7 @@ const FETCH_SYNC = "fetch(process.argv[1]).then(async (r) => { if (!r.ok) throw 
 function scriptSync(url) {
   if (sources[url] !== undefined) return sources[url];
   if (/^https?:/.test(url)) {
-    const run = require("node:child_process").spawnSync(process.execPath, ["-e", FETCH_SYNC, url], { encoding: "utf8", maxBuffer: 64 << 20 });
+    const run = nodeRequire("node:child_process").spawnSync(process.execPath, ["-e", FETCH_SYNC, url], { encoding: "utf8", maxBuffer: 64 << 20 });
     if (run.status !== 0) throw new Error("importScripts " + url + ": " + run.stderr.trim().split("\\n").pop());
     return run.stdout;
   }
