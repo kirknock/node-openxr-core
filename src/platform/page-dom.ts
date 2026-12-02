@@ -16,7 +16,7 @@
  *   - FileReader over Blob: the glTF serializer reads its exports with it
  *   - a global requestAnimationFrame when no XR frame pump installed one
  *     (headless): Gaussian Splatting calls it directly, not through the engine
- *   - PointerEvent, screen (with orientation), OffscreenCanvas (2D, over
+ *   - PointerEvent, KeyboardEvent, screen (with orientation), OffscreenCanvas (2D, over
  *     @napi-rs/canvas), window.name
  */
 import { fetchFileUrls, runAppendedScripts } from "./page-scripts.js";
@@ -170,6 +170,38 @@ class HeadlessPointerEvent extends Event {
   }
 }
 
+/** A KeyboardEvent with the fields Babylon's input code reads (GUI's input text tests type with it). */
+class HeadlessKeyboardEvent extends Event {
+  readonly key: string;
+  readonly code: string;
+  readonly keyCode: number;
+  readonly which: number;
+  readonly charCode: number;
+  readonly location: number;
+  readonly repeat: boolean;
+  readonly ctrlKey: boolean;
+  readonly shiftKey: boolean;
+  readonly altKey: boolean;
+  readonly metaKey: boolean;
+
+  constructor(type: string, init: Record<string, unknown> = {}) {
+    super(type, init);
+    const n = (key: string): number => { const v = init[key]; return typeof v === "number" ? v : 0; };
+    const b = (key: string): boolean => init[key] === true;
+    this.key = typeof init.key === "string" ? init.key : "";
+    this.code = typeof init.code === "string" ? init.code : "";
+    this.keyCode = n("keyCode");
+    this.which = typeof init.which === "number" ? init.which : this.keyCode;
+    this.charCode = n("charCode");
+    this.location = n("location");
+    this.repeat = b("repeat");
+    this.ctrlKey = b("ctrlKey");
+    this.shiftKey = b("shiftKey");
+    this.altKey = b("altKey");
+    this.metaKey = b("metaKey");
+  }
+}
+
 /**
  * The page's document, globals and element behaviour (see the module comment).
  * Call after the document shim and the 2D canvas are installed.
@@ -202,6 +234,7 @@ export async function installPageDom(width: number, height: number): Promise<voi
   installWebWorker();
   G.FileReader ??= BlobFileReader;
   G.PointerEvent ??= HeadlessPointerEvent;
+  G.KeyboardEvent ??= HeadlessKeyboardEvent;
   if (typeof G.requestAnimationFrame !== "function") {
     // Headless: no XR frame pump. Babylon's own render loop falls back to
     // timers anyway; this is for code that calls the global directly.

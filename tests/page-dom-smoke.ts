@@ -16,6 +16,9 @@
  *                a WebP decodes to exact unpremultiplied RGBA (a pixel of alpha 10
  *                keeps its colour: Babylon's SOG splats keep data in alpha) and
  *                loads through <img>, from a data: or a blob: URL
+ *   canvas:      the renderers' canvas is an EventTarget: a PointerEvent a page
+ *                dispatches on it reaches a listener, with the canvas as target,
+ *                and so does a KeyboardEvent
  *   XHR:         a blob: URL answers with the blob's bytes; a revoked one is a
  *                network error
  */
@@ -25,6 +28,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { installBrowserGlobals } from "../src/platform/browser-env.js";
 import { installCanvas2d } from "../src/platform/canvas-2d.js";
+import { createHeadlessCanvas } from "../src/platform/headless-canvas.js";
 import { decodeImage, installImagePolyfills } from "../src/platform/image-polyfill.js";
 import { configureMirror } from "../src/platform/mirror.js";
 import { installPageDom } from "../src/platform/page-dom.js";
@@ -217,6 +221,24 @@ async function main(): Promise<void> {
     );
     if (revoked !== -1) fail(`XHR of a revoked blob: URL answered ${revoked}, not a network error`);
     console.log("[page-dom] blob: URLs: <img> loads, revoked is a network error: ok");
+
+    // Babylon's picking and GUI tests click with canvas.dispatchEvent(new PointerEvent(...)).
+    const canvas = createHeadlessCanvas(320, 200, () => null);
+    let heard: { x: number; target: unknown } | null = null;
+    canvas.addEventListener("pointerdown", (e) => {
+      heard = { x: (e as unknown as { clientX: number }).clientX, target: e.target };
+    });
+    canvas.dispatchEvent(new G.PointerEvent("pointerdown", { clientX: 42, pointerId: 1 }));
+    const got = heard as { x: number; target: unknown } | null;
+    if (got === null || got.x !== 42 || got.target !== canvas) fail("a PointerEvent dispatched on the canvas did not reach its listener");
+    canvas.setPointerCapture(1);
+    let key = "";
+    canvas.addEventListener("keydown", (e) => {
+      key = `${(e as unknown as { key: string }).key}/${(e as unknown as { keyCode: number }).keyCode}`;
+    });
+    canvas.dispatchEvent(new G.KeyboardEvent("keydown", { key: "a", keyCode: 65 }));
+    if (key !== "a/65") fail(`a KeyboardEvent reached the canvas listener as "${key}"`);
+    console.log("[page-dom] canvas events: dispatchEvent reaches listeners: ok");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

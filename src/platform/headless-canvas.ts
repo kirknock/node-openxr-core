@@ -3,6 +3,11 @@
  * on any renderer. Babylon must get a canvas (not a bare context) because
  * Engine._CommonInit hooks focus/blur/contextmenu/pointerout events, and it
  * obtains the context via canvas.getContext(type, options).
+ *
+ * The canvas is an EventTarget, as an element is: Babylon's input system
+ * listens on it for pointer, wheel and keyboard events, and a page (Babylon's
+ * picking and GUI input tests) simulates clicks with canvas.dispatchEvent.
+ * Pointer capture is accepted and has nothing to capture.
  */
 
 export interface HeadlessCanvas {
@@ -16,8 +21,12 @@ export interface HeadlessCanvas {
   parentElement: unknown;
   ownerDocument: unknown;
   getContext(type: string, _options?: unknown): unknown;
-  addEventListener(_type: string, _listener: unknown): void;
-  removeEventListener(_type: string, _listener: unknown): void;
+  addEventListener: EventTarget["addEventListener"];
+  removeEventListener: EventTarget["removeEventListener"];
+  dispatchEvent: EventTarget["dispatchEvent"];
+  setPointerCapture(_pointerId: number): void;
+  releasePointerCapture(_pointerId: number): void;
+  hasPointerCapture(_pointerId: number): boolean;
   getBoundingClientRect(): DOMRectLike;
   focus(): void;
   blur(): void;
@@ -39,7 +48,7 @@ export interface DOMRectLike {
 /** `getContext` answers the canvas's getContext(type): the renderer's context, or null. */
 export function createHeadlessCanvas(width: number, height: number, getContext: (type: string) => unknown): HeadlessCanvas {
   const rect = { x: 0, y: 0, left: 0, top: 0, right: width, bottom: height, width, height };
-  const canvas: HeadlessCanvas = {
+  const canvas: HeadlessCanvas = Object.assign(new EventTarget(), {
     width,
     height,
     clientWidth: width,
@@ -50,12 +59,13 @@ export function createHeadlessCanvas(width: number, height: number, getContext: 
     parentElement: null,
     ownerDocument: null,
     getContext,
-    addEventListener(): void {
-      /* no-op — no DOM event source headless */
-    },
-    removeEventListener(): void {
+    setPointerCapture(): void {
       /* no-op */
     },
+    releasePointerCapture(): void {
+      /* no-op */
+    },
+    hasPointerCapture: () => false,
     getBoundingClientRect: () => ({ ...rect }),
     focus(): void {
       /* no-op */
@@ -69,7 +79,7 @@ export function createHeadlessCanvas(width: number, height: number, getContext: 
     removeChild(): void {
       /* no-op */
     },
-  };
+  });
   canvas.ownerDocument = documentShim();
   return canvas;
 }
