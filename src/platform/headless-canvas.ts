@@ -8,6 +8,13 @@
  * listens on it for pointer, wheel and keyboard events, and a page (Babylon's
  * picking and GUI input tests) simulates clicks with canvas.dispatchEvent.
  * Pointer capture is accepted and has nothing to capture.
+ *
+ * Its layout size (clientWidth/Height, offsetWidth/Height, the bounding rect)
+ * is its size at creation, as for a canvas with no CSS size. Babylon's
+ * WebXRManagedOutputCanvas records offsetWidth/Height on entering XR and
+ * restores the engine to them when the session ends; without them the canvas
+ * became 0x0 after XR, and on WebGPU the next frame failed on a 0x0 depth
+ * texture.
  */
 
 export interface HeadlessCanvas {
@@ -15,6 +22,8 @@ export interface HeadlessCanvas {
   height: number;
   clientWidth: number;
   clientHeight: number;
+  offsetWidth: number;
+  offsetHeight: number;
   style: Record<string, string>;
   dataset: Record<string, string>;
   tabIndex: number;
@@ -53,6 +62,8 @@ export function createHeadlessCanvas(width: number, height: number, getContext: 
     height,
     clientWidth: width,
     clientHeight: height,
+    offsetWidth: width,
+    offsetHeight: height,
     style: {},
     dataset: {},
     tabIndex: 0,

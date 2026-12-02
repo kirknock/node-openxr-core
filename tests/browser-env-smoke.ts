@@ -7,6 +7,8 @@
  *   - the canvas is in the page: its parentElement is document.body, which
  *     contains it (pages host overlays there: Babylon's coastal cliff test
  *     styles canvas.parentElement)
+ *   - the canvas has a layout size: Babylon restores the engine to its
+ *     offsetWidth/Height when an XR session ends
  */
 import { installBrowserEnvironment } from "../src/platform/browser-env.js";
 import { createHeadlessCanvas } from "../src/platform/headless-canvas.js";
@@ -18,12 +20,14 @@ function fail(msg: string): never {
 
 async function main(): Promise<void> {
   process.env.XR_NET = "offline";
-  const canvas = (await installBrowserEnvironment(64, 64, () => createHeadlessCanvas(64, 64, () => null))) as unknown as { parentElement: unknown };
+  const canvas = (await installBrowserEnvironment(64, 48, () => createHeadlessCanvas(64, 48, () => null))) as unknown as { parentElement: unknown; offsetWidth: number; offsetHeight: number };
   const body = (globalThis as unknown as { document: { body: { contains(node: unknown): boolean; style: unknown } } }).document.body;
   if (canvas.parentElement !== body) fail("the canvas's parentElement is not document.body");
   if (!body.contains(canvas)) fail("document.body does not contain the canvas");
   if (typeof body.style !== "object") fail("document.body has no style");
   console.log("[browser-env] canvas in document.body: ok");
+  if (canvas.offsetWidth !== 64 || canvas.offsetHeight !== 48) fail(`the canvas's offset size is ${canvas.offsetWidth}x${canvas.offsetHeight}, not 64x48`);
+  console.log("[browser-env] canvas offset size: ok");
 
   const G = globalThis as unknown as Record<string, any>;
   if (G.window !== globalThis) fail("window is not the global object");
