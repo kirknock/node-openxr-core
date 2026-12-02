@@ -45,6 +45,15 @@ export async function installBrowserEnvironment(width: number, height: number, c
   const { installBabylonHeadless } = await import("./babylon-headless.js");
   await installBabylonHeadless(); // images, PBR — for any app content
   const canvas = (await createCanvas()) as AppCanvas;
+  // The canvas is in the page, as on a web page: snippets host overlays in its
+  // parentElement (Babylon's "Mesh blending - coastal cliff scenery" test sets
+  // canvas.parentElement.style.position), which was null.
+  const element = canvas as unknown as { parentElement?: unknown };
+  const body = (globalThis as { document?: { body?: { appendChild(node: unknown): unknown } } }).document?.body;
+  if (body !== undefined && element.parentElement == null) {
+    body.appendChild(canvas);
+    element.parentElement = body;
+  }
   // Browser invariant IWER relies on: an immersive session sizes the canvas
   // to the window (IWER's XRWebGLLayer then splits it left|right) — the
   // window IS the side-by-side image.
