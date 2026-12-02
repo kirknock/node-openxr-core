@@ -11,6 +11,7 @@
  *                getElementsByTagName("head") is <head>
  *   rAF:         a global requestAnimationFrame when no XR pump is installed
  *   others:      PointerEvent, screen.orientation, OffscreenCanvas (2D)
+ *   images:      createImageBitmap's result is an ImageBitmap (instanceof)
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,6 +19,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { installBrowserGlobals } from "../src/platform/browser-env.js";
 import { installCanvas2d } from "../src/platform/canvas-2d.js";
+import { installImagePolyfills } from "../src/platform/image-polyfill.js";
 import { configureMirror } from "../src/platform/mirror.js";
 import { installPageDom } from "../src/platform/page-dom.js";
 
@@ -115,6 +117,12 @@ async function main(): Promise<void> {
     const blob = (await offscreen.convertToBlob()) as Blob;
     if (blob.type !== "image/png" || blob.size === 0) fail("OffscreenCanvas.convertToBlob");
     console.log("[page-dom] rAF, PointerEvent, screen, OffscreenCanvas: ok");
+
+    // createImageBitmap's result is an ImageBitmap, as Babylon's .env upload checks.
+    installImagePolyfills();
+    const decoded = await G.createImageBitmap(await offscreen.convertToBlob());
+    if (typeof G.ImageBitmap !== "function" || !(decoded instanceof G.ImageBitmap) || decoded.width !== 8) fail("createImageBitmap result is not an ImageBitmap");
+    console.log("[page-dom] ImageBitmap: ok");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

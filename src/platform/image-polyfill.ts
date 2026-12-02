@@ -479,6 +479,11 @@ export function installImagePolyfills(): void {
   if (G.Image !== HeadlessImage) {
     G.Image = HeadlessImage;
   }
+  // What createImageBitmap returns is the platform's bitmap, so `x instanceof
+  // ImageBitmap` answers as in a browser. Babylon's .env upload asks it on
+  // WebGL2 (needsInvertingBitmap && image instanceof ImageBitmap); without the
+  // global it threw, and every .env environment stayed black.
+  G.ImageBitmap ??= DecodedImage;
   G.createImageBitmap = async (source: unknown, options?: unknown): Promise<DecodedImage> => {
     const flipY = ((options ?? {}) as { imageOrientation?: string }).imageOrientation === "flipY";
     if (source instanceof HeadlessImage) {

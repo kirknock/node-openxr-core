@@ -24,21 +24,6 @@ const toLinear = (c: number): number => {
   return x <= 0.04045 ? x * 0.07739938080295687 : Math.pow(0.9478672995430183 * (x + 0.055), 2.4);
 };
 
-/** Vertical flip of RGBA texel rows (4 components per texel). */
-function flipRows<T extends Uint16Array | Float32Array>(
-  data: T,
-  width: number,
-  ctor: new (n: number) => T,
-): T {
-  const out = new ctor(data.length);
-  const rowTexels = width * 4;
-  const rows = data.length / rowTexels;
-  for (let row = 0; row < rows; row++) {
-    out.set(data.subarray(row * rowTexels, (row + 1) * rowTexels), (rows - 1 - row) * rowTexels);
-  }
-  return out;
-}
-
 /** IEEE754 float32 -> float16 bits. */
 function toHalfFloat(value: number): number {  const f32 = new Float32Array(1);
   const u32 = new Uint32Array(f32.buffer);
@@ -129,17 +114,14 @@ export async function installHeadlessRgbdExpansion(): Promise<void> {
         }
       }
 
-      // Row-orientation parity with the browser flow. WebGPU: the polyfill
-      // already flipped the captured image (imageOrientation "flipY"), so
-      // upload as-is. WebGL2: the captured image is still top-first and the
-      // browser path flips at upload (UNPACK_FLIP_Y) — the shim only CPU-flips
-      // 8-bit data, so flip the float rows here.
-      let data: Uint16Array | Float32Array = expanded;
-      if ((engine as unknown as { isWebGPU?: boolean }).isWebGPU !== true) {
-        data = expanded instanceof Uint16Array
-          ? flipRows(expanded, image.width, Uint16Array)
-          : flipRows(expanded, image.width, Float32Array);
-      }
+      // Rows as decoded, on both renderers. The captured image is already in
+      // the orientation Babylon samples (v = roughness, first row first):
+      // WebGPU's and WebGL2's engines both ask for the LUT bitmap with
+      // imageOrientation "flipY", which the image polyfill applies at decode.
+      // A further WebGL2-only flip here turned the LUT upside down, so PBR
+      // read roughness 0 from the roughness-1 row: smooth surfaces and PBR
+      // skyboxes came out too bright on WebGL2 only.
+      const data: Uint16Array | Float32Array = expanded;
       internal.type = textureType;
       internal._isRGBD = false;
       internal.invertY = false;
