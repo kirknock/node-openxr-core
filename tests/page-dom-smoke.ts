@@ -22,12 +22,15 @@
  *                keeps its colour: Babylon's SOG splats keep data in alpha) and
  *                loads through <img>, from a data: or a blob: URL; an SVG
  *                <img> is rasterized at its intrinsic size
+ *   fonts:       "Arial" on a 2D canvas measures as fontconfig's match for it
+ *                (Liberation Sans here), as in a browser on Linux
  *   canvas:      the renderers' canvas is an EventTarget: a PointerEvent a page
  *                dispatches on it reaches a listener, with the canvas as target,
  *                and so does a KeyboardEvent
  *   XHR:         a blob: URL answers with the blob's bytes; a revoked one is a
  *                network error
  */
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -289,6 +292,21 @@ async function main(): Promise<void> {
     );
     if (revoked !== -1) fail(`XHR of a revoked blob: URL answered ${revoked}, not a network error`);
     console.log("[page-dom] blob: URLs: <img> loads, revoked is a network error: ok");
+
+    // Web font names resolve through fontconfig (Babylon GUI's default font is Arial).
+    const match = spawnSync("fc-match", ["-f", "%{family[0]}", "Arial"], { encoding: "utf8" });
+    if (match.status === 0 && match.stdout !== "") {
+      const ctx = G.document.createElement("canvas").getContext("2d");
+      const width = (font: string): number => {
+        ctx.font = font;
+        return ctx.measureText("Hello GUI text 123").width as number;
+      };
+      if (width("20px Arial") !== width(`20px ${match.stdout}`)) fail(`"Arial" does not measure as fontconfig's ${match.stdout}`);
+      if (width("bold 20px Arial") !== width(`bold 20px ${match.stdout}`)) fail(`bold "Arial" does not measure as bold ${match.stdout}`);
+      console.log(`[page-dom] fonts: Arial is ${match.stdout}: ok`);
+    } else {
+      console.log("[page-dom] fonts: no fontconfig, skipped");
+    }
 
     // Babylon's picking and GUI tests click with canvas.dispatchEvent(new PointerEvent(...)).
     const canvas = createHeadlessCanvas(320, 200, () => null);

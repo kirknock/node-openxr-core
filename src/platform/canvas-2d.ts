@@ -14,6 +14,9 @@
  * convertToBlob and toDataURL of a WebGL canvas encode its drawing buffer (PNG exactly, other
  * types through Skia).
  *
+ * Font families resolve through fontconfig, as in a browser on Linux
+ * (registerWebFontFamilies).
+ *
  * drawImage also takes the platform's images, as a browser's context takes
  * <img> elements and ImageBitmaps: a HeadlessImage (document.createElement("img"),
  * what Babylon GUI's Image control draws) and a DecodedImage (createImageBitmap).
@@ -21,7 +24,8 @@
  * their pixels, made once per image; an SVG draws as its Skia image, so it
  * scales as vectors, as in a browser.
  */
-import { createCanvas, Image, ImageData } from "@napi-rs/canvas";
+import { spawnSync } from "node:child_process";
+import { createCanvas, GlobalFonts, Image, ImageData } from "@napi-rs/canvas";
 import { encodePng } from "./png-encode.js";
 import { svgSources } from "./image-polyfill.js";
 
@@ -170,8 +174,44 @@ export function createDomCanvas(width = 300, height = 150): unknown {
   });
 }
 
+/** CSS generic families and the common web fonts pages name. */
+const WEB_FONT_FAMILIES = [
+  "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui",
+  "Arial", "Helvetica", "Times New Roman", "Times", "Courier New", "Courier", "Verdana", "Georgia",
+  "Tahoma", "Trebuchet MS", "Segoe UI", "Impact", "Comic Sans MS",
+];
+const FONT_STYLES = ["", ":bold", ":italic", ":bold:italic"];
+let webFontsRegistered = false;
+
+/**
+ * Font families resolved as a browser on Linux resolves them, through
+ * fontconfig: Skia (@napi-rs/canvas) knows only installed family names, so
+ * "Arial", "Helvetica" and even "serif" all fell back to one face, with other
+ * metrics. Babylon GUI's default font is Arial; fontconfig gives
+ * metric-compatible Liberation Sans, so text measures as with Arial
+ * (resizeToFit). Each family not already known gets fc-match's file for its
+ * regular, bold, italic and bold italic styles. Without fontconfig nothing
+ * changes.
+ */
+function registerWebFontFamilies(): void {
+  if (webFontsRegistered) return;
+  webFontsRegistered = true;
+  const families = WEB_FONT_FAMILIES.filter((family) => !GlobalFonts.has(family));
+  const patterns = families.flatMap((family) => FONT_STYLES.map((style) => `${family}${style}`));
+  // One shell for all the lookups: a path per line, in order.
+  const script = 'for p in "$@"; do fc-match -f "%{file}\\n" "$p" || echo; done';
+  const run = spawnSync("sh", ["-c", script, "sh", ...patterns], { encoding: "utf8" });
+  if (run.status !== 0 || typeof run.stdout !== "string") return;
+  const files = run.stdout.split("\n");
+  patterns.forEach((pattern, i) => {
+    const file = files[i]?.trim();
+    if (file) GlobalFonts.registerFromPath(file, pattern.split(":")[0]);
+  });
+}
+
 /** Routes document.createElement("canvas") to createDomCanvas. */
 export function installCanvas2d(): void {
+  registerWebFontFamilies();
   const doc = (globalThis as { document?: { createElement?: (tag: string) => unknown } }).document;
   if (doc === undefined || typeof doc.createElement !== "function") {
     throw new Error("installCanvas2d: install the document shim first");
