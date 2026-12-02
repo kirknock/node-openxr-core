@@ -37,6 +37,9 @@ export interface MirrorOptions {
   fallbackTimeoutMs: number;
 }
 
+/** Node's own fetch, kept before the page replaces the global one with fetchFileUrls (which comes back here). */
+const networkFetch: typeof fetch = globalThis.fetch.bind(globalThis);
+
 let options: MirrorOptions = { mode: "auto", dir: join(process.cwd(), "mirror"), fallbackTimeoutMs: 2000 };
 
 export function configureMirror(update: Partial<MirrorOptions>): void {
@@ -172,7 +175,7 @@ export async function fetchRemote(url: URL, request: RemoteRequest): Promise<Rem
   request.signal.addEventListener("abort", onAbort);
   const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
-    const res = await fetch(url, { method: request.method, headers: request.headers, body: request.body, signal: controller.signal });
+    const res = await networkFetch(url, { method: request.method, headers: request.headers, body: request.body, signal: controller.signal });
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (copy !== null && res.status >= 500) return fromMirror(url, copy, `server error ${res.status}`);
     if (mirrored && res.ok) {

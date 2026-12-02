@@ -2,7 +2,8 @@
  * Remote-content mirror smoke (platform/mirror.ts through the platform's
  * XMLHttpRequest) against a local HTTP server — no internet needed.
  *
- *   auto:    network first + write-through; a newer server version wins
+ *   auto:    network first + write-through (the page's fetch() too, which
+ *            the mirror must not call back into); a newer server version wins
  *            over the mirror; 404 passes through (not mirrored); 5xx, a
  *            hanging server (short fallback timeout) and a dead server all
  *            fall back to the mirror copy
@@ -18,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeXMLHttpRequest } from "../src/platform/xhr.js";
 import { configureMirror, mirrorPath, readMirror, writeMirror } from "../src/platform/mirror.js";
+import { fetchFileUrls } from "../src/platform/page-scripts.js";
 
 function fail(msg: string): never {
   console.error(`MIRROR SMOKE: FAIL (${msg})`);
@@ -70,6 +72,12 @@ async function main(): Promise<void> {
   let r = await get(dataUrl);
   if (r.status !== 200 || r.text !== '{"v":1}') fail(`first fetch: ${JSON.stringify(r)}`);
   if (!existsSync(copyFile) || readFileSync(copyFile, "utf8") !== '{"v":1}') fail("not written through to the mirror");
+  // The page's fetch(): through the mirror, which reaches the network with Node's own fetch.
+  fetchFileUrls();
+  const pageDataUrl = `${base}/data/page.json`;
+  const viaFetch = await (await globalThis.fetch(pageDataUrl)).text();
+  if (viaFetch !== '{"v":1}' || !existsSync(mirrorPath(new URL(pageDataUrl), dir))) fail(`page fetch in auto mode gave ${viaFetch}`);
+  console.log("[smoke] auto: the page's fetch() goes through the mirror");
   version = 2;
   r = await get(dataUrl);
   if (r.text !== '{"v":2}' || readFileSync(copyFile, "utf8") !== '{"v":2}') fail("newer server version did not win / update the mirror");
