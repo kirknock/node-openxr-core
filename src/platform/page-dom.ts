@@ -19,6 +19,7 @@
  *   - PointerEvent, KeyboardEvent, screen (with orientation), OffscreenCanvas (2D, over
  *     @napi-rs/canvas), window.name
  */
+import { createCanvas } from "@napi-rs/canvas";
 import { fetchFileUrls, runAppendedScripts } from "./page-scripts.js";
 import { installWebWorker } from "./web-worker.js";
 
@@ -32,11 +33,63 @@ interface DomCanvas {
   encode(format: "png" | "jpeg"): Promise<Buffer>;
 }
 
-/** A layout-less element: what a page's <div>, <span>, <script>, <head> need headless. */
+type Rect = { x: number; y: number; left: number; top: number; right: number; bottom: number; width: number; height: number };
+
+const rect = (left: number, top: number, width: number, height: number): Rect => ({
+  x: left, y: top, left, top, right: left + width, bottom: top + height, width, height,
+});
+
+let measureContext: { font: string; measureText(text: string): { width: number; fontBoundingBoxAscent: number; fontBoundingBoxDescent: number } } | null = null;
+
+/** A font's ascent and descent rounded to pixels, as a browser lays text out, and a text's width. */
+function fontBox(font: string, text: string): { ascent: number; descent: number; width: number } {
+  measureContext ??= createCanvas(4, 4).getContext("2d") as unknown as NonNullable<typeof measureContext>;
+  measureContext.font = font;
+  const m = measureContext.measureText(text);
+  return { ascent: Math.round(m.fontBoundingBoxAscent), descent: Math.round(m.fontBoundingBoxDescent), width: m.width };
+}
+
+type Styled = { style: Record<string, string>; textContent?: string; children?: Styled[]; parentElement?: Styled | null };
+
+/** An element's font: its own style.font, else its ancestors', else the browser default. */
+function fontOf(element: Styled | null | undefined): string {
+  for (let e = element; e; e = e.parentElement) if (e.style?.font) return e.style.font;
+  return "16px sans-serif";
+}
+
+/**
+ * getBoundingClientRect for one line of inline content, the layout Babylon
+ * uses to measure a font (engine.common.js GetFontOffsetFromDom: a text
+ * <span> beside a zero-height inline-block, aligned to the line's bottom,
+ * then its baseline). Text boxes span the font's ascent and descent from the
+ * line's top (y 0); an inline-block sits by its vertical-align against the
+ * line of its siblings' text. Anything else has no layout (zeros).
+ */
+function lineLayout(element: Styled): Rect {
+  const text = element.textContent ?? "";
+  if (text !== "" && (element.children?.length ?? 0) === 0) {
+    const { ascent, descent, width } = fontBox(fontOf(element), text);
+    return rect(0, 0, width, ascent + descent);
+  }
+  const parent = element.parentElement;
+  const textSibling = parent?.children?.find((c) => c !== element && (c.textContent ?? "") !== "");
+  if (element.style?.display !== "inline-block" || textSibling === undefined) return rect(0, 0, 0, 0);
+  const { ascent, descent } = fontBox(fontOf(textSibling), textSibling.textContent ?? "");
+  const height = parseFloat(element.style.height ?? "") || 0;
+  const width = parseFloat(element.style.width ?? "") || 0;
+  const align = element.style.verticalAlign ?? "baseline";
+  const top = align === "bottom" ? ascent + descent - height : align === "top" ? 0 : ascent - height;
+  return rect(0, top, width, height);
+}
+
+/**
+ * A page's <div>, <span>, <script>, <head>, headless: attributes, children,
+ * and the one-line layout lineLayout gives getBoundingClientRect.
+ */
 export function createElementStub(tag: string): Element {
   const children: unknown[] = [];
   const attributes = new Map<string, string>();
-  return {
+  const element: Element = {
     tagName: tag.toUpperCase(),
     nodeName: tag.toUpperCase(),
     style: {},
@@ -47,18 +100,27 @@ export function createElementStub(tag: string): Element {
     children,
     childNodes: children,
     parentElement: null,
-    appendChild: (child: unknown) => (children.push(child), child),
-    removeChild: (child: unknown) => (children.splice(children.indexOf(child), 1), child),
+    appendChild: (child: unknown) => {
+      children.push(child);
+      if (child !== null && typeof child === "object") (child as Element).parentElement = element;
+      return child;
+    },
+    removeChild: (child: unknown) => {
+      children.splice(children.indexOf(child), 1);
+      if (child !== null && typeof child === "object" && (child as Element).parentElement === element) (child as Element).parentElement = null;
+      return child;
+    },
     setAttribute: (name: string, value: unknown) => void attributes.set(name, String(value)),
     getAttribute: (name: string) => attributes.get(name) ?? null,
     removeAttribute: (name: string) => void attributes.delete(name),
     addEventListener(): void {},
     removeEventListener(): void {},
-    getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+    getBoundingClientRect: () => lineLayout(element as unknown as Styled),
     focus(): void {},
     blur(): void {},
     click(): void {},
   };
+  return element;
 }
 
 /** FileReader's read methods over Blob's promise API; events as a browser fires them. */

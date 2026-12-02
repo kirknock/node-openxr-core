@@ -13,6 +13,9 @@
  *                file: module) appended to <head> run, then fire onload; a
  *                failing one fires onerror
  *   elements:    a <span> has attributes and a zero getBoundingClientRect;
+ *                one line of inline content lays out as Babylon measures a
+ *                font (text from the font's ascent and descent, an inline-block
+ *                aligned to the line's bottom or baseline);
  *                getElementsByTagName("head") is <head>
  *   rAF:         a global requestAnimationFrame when no XR pump is installed
  *   others:      PointerEvent, screen.orientation, OffscreenCanvas (2D)
@@ -168,6 +171,27 @@ async function main(): Promise<void> {
     const span = G.document.createElement("span");
     span.setAttribute("type", "x");
     if (span.getAttribute("type") !== "x" || span.getBoundingClientRect().width !== 0) fail("element stub");
+
+    // Babylon's GetFontOffsetFromDom: "Hg" beside a zero-height inline-block, aligned bottom, then baseline.
+    const text = G.document.createElement("span");
+    text.textContent = "Hg";
+    text.style.font = "20px Arial";
+    const block = G.document.createElement("div");
+    Object.assign(block.style, { display: "inline-block", width: "1px", height: "0px", verticalAlign: "bottom" });
+    const line = G.document.createElement("div");
+    line.appendChild(text);
+    line.appendChild(block);
+    const fontHeight = block.getBoundingClientRect().top - text.getBoundingClientRect().top;
+    block.style.verticalAlign = "baseline";
+    const fontAscent = block.getBoundingClientRect().top - text.getBoundingClientRect().top;
+    const measure = G.document.createElement("canvas").getContext("2d");
+    measure.font = "20px Arial";
+    const metrics = measure.measureText("Hg");
+    const ascent = Math.round(metrics.fontBoundingBoxAscent);
+    const descent = Math.round(metrics.fontBoundingBoxDescent);
+    if (fontAscent !== ascent || fontHeight !== ascent + descent) {
+      fail(`a line of "Hg" at 20px Arial measured ascent ${fontAscent}, height ${fontHeight}; the font has ${ascent} + ${descent}`);
+    }
     if (G.document.getElementsByTagName("head")[0] !== G.document.head) fail("getElementsByTagName(head)");
     console.log("[page-dom] elements: ok");
 
