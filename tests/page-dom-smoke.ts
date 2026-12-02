@@ -6,7 +6,8 @@
  *                it sees no Node globals; importScripts of an https URL is
  *                served by the page's mirror (offline here)
  *   FileReader:  readAsArrayBuffer / readAsText / readAsDataURL, onload with event.target
- *   <script>:    a classic inline script and a module script (importing a
+ *   <script>:    a classic inline script (one probing for Node sees a web page,
+ *                its var and function still globals) and a module script (importing a
  *                file: module) appended to <head> run, then fire onload; a
  *                failing one fires onerror
  *   elements:    a <span> has attributes and a zero getBoundingClientRect;
@@ -120,6 +121,11 @@ async function main(): Promise<void> {
         "script",
       );
     if ((await append((s) => (s.innerText = "globalThis.__classicRan = 41 + 1;"))) !== "load" || G.__classicRan !== 42) fail("classic inline script");
+    // A script that probes for Node (Emscripten) sees a web page; its top-level var is still a global.
+    const probe = "var __probedEnv = typeof process == 'object' && typeof process.versions == 'object' ? 'node' : typeof require; function __probeFn() { return typeof process; }";
+    if ((await append((s) => (s.innerText = probe))) !== "load" || G.__probedEnv !== "undefined" || G.__probeFn?.() !== "undefined") {
+      fail(`a classic script probing for Node saw ${String(G.__probedEnv)} / ${String(G.__probeFn?.())}`);
+    }
     const moduleFile = join(dir, "answer.mjs");
     writeFileSync(moduleFile, "export default 7;");
     const moduleCode = `import answer from ${JSON.stringify(pathToFileURL(moduleFile).href)}; globalThis.__moduleRan = answer * 6;`;

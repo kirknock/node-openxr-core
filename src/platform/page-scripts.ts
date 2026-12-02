@@ -10,6 +10,13 @@
  *     file: URLs from disk) and run with vm.runInThisContext; then onload,
  *     or onerror with the error
  *   - classic, inline: run the same way
+ *   - a classic script that probes for Node (`typeof process`,
+ *     process.versions) runs where process, require, module and exports are
+ *     undefined, as on a web page: Emscripten builds (Babylon's Draco decoder
+ *     with numWorkers = 0) otherwise take their Node path and call require.
+ *     It runs inside a sloppy-mode `with` over those names, so its top-level
+ *     var and function declarations are still globals; top-level let, const
+ *     and class stay inside it (no such script seen yet declares one).
  *   - module, inline or src: Node cannot import http(s) URLs, so each remote
  *     module and what it imports (static import / export-from, literal
  *     import()) is downloaded through the mirror into `<mirror>/_modules/`,
@@ -116,6 +123,21 @@ type ScriptElement = Record<string, unknown> & {
   dispatchEvent?: (event: Event) => boolean;
 };
 
+const NODE_PROBE = /\btypeof\s+process\b|\bprocess\.versions\b/;
+const WEB_SCOPE = "__nodeOpenxrWebScope";
+
+/** Runs a classic script in the page's global scope; one that probes for Node sees none (see the module comment). */
+function runClassicScript(code: string, filename: string): void {
+  if (!NODE_PROBE.test(code)) {
+    runInThisContext(code, { filename });
+    return;
+  }
+  const G = globalThis as Record<string, unknown>;
+  G[WEB_SCOPE] ??= Object.freeze({ process: undefined, require: undefined, module: undefined, exports: undefined, __filename: undefined, __dirname: undefined });
+  // On the script's first line, so its line numbers stay the same.
+  runInThisContext(`with (globalThis.${WEB_SCOPE}) {${code}\n}`, { filename });
+}
+
 /** Runs an appended script element, then fires its onload, or its onerror with the error. */
 export function runScriptElement(script: ScriptElement): void {
   const attribute = (name: string): string | undefined => script.getAttribute?.(name) ?? (script[name] as string | undefined) ?? undefined;
@@ -128,7 +150,7 @@ export function runScriptElement(script: ScriptElement): void {
       else await runInlineModule(inline);
     } else {
       const code = src !== undefined ? Buffer.from(await load(new URL(src, pageUrl()))).toString("utf8") : inline;
-      runInThisContext(code, { filename: src ?? "inline-script.js" });
+      runClassicScript(code, src ?? "inline-script.js");
     }
   };
   run().then(
