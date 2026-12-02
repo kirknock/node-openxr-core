@@ -15,7 +15,9 @@
  *                createElement("img") loads; a 2D context draws it and an ImageBitmap;
  *                a WebP decodes to exact unpremultiplied RGBA (a pixel of alpha 10
  *                keeps its colour: Babylon's SOG splats keep data in alpha) and
- *                loads through <img>
+ *                loads through <img>, from a data: or a blob: URL
+ *   XHR:         a blob: URL answers with the blob's bytes; a revoked one is a
+ *                network error
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,6 +28,7 @@ import { installCanvas2d } from "../src/platform/canvas-2d.js";
 import { decodeImage, installImagePolyfills } from "../src/platform/image-polyfill.js";
 import { configureMirror } from "../src/platform/mirror.js";
 import { installPageDom } from "../src/platform/page-dom.js";
+import { installXmlHttpRequest } from "../src/platform/xhr.js";
 
 function fail(msg: string): never {
   console.error(`PAGE-DOM SMOKE: FAIL (${msg})`);
@@ -124,6 +127,7 @@ async function main(): Promise<void> {
 
     // createImageBitmap's result is an ImageBitmap, as Babylon's .env upload checks.
     installImagePolyfills();
+    installXmlHttpRequest();
     const decoded = await G.createImageBitmap(await offscreen.convertToBlob());
     if (typeof G.ImageBitmap !== "function" || !(decoded instanceof G.ImageBitmap) || decoded.width !== 8) fail("createImageBitmap result is not an ImageBitmap");
     console.log("[page-dom] ImageBitmap: ok");
@@ -187,6 +191,32 @@ async function main(): Promise<void> {
     );
     if (webpImage.width !== 2) fail("a WebP <img> did not load");
     console.log("[page-dom] WebP: exact unpremultiplied RGBA, <img> loads: ok");
+
+    // Babylon's streamed splats decode WebP pages through <img src=blob:...>.
+    const blobUrl = URL.createObjectURL(new Blob([Buffer.from(webp, "base64")], { type: "image/webp" }));
+    const blobImage = new G.Image();
+    await withTimeout(
+      new Promise<void>((resolve, reject) => {
+        blobImage.onload = () => resolve();
+        blobImage.onerror = (e: unknown) => reject(new Error(String(e)));
+        blobImage.src = blobUrl;
+      }),
+      "blob: image",
+    );
+    if (blobImage.width !== 2) fail("an <img> from a blob: URL did not load");
+    URL.revokeObjectURL(blobUrl);
+    const revoked = await withTimeout(
+      new Promise<number>((resolve) => {
+        const xhr = new G.XMLHttpRequest();
+        xhr.open("GET", blobUrl);
+        xhr.onload = () => resolve(xhr.status);
+        xhr.onerror = () => resolve(-1);
+        xhr.send();
+      }),
+      "revoked blob: XHR",
+    );
+    if (revoked !== -1) fail(`XHR of a revoked blob: URL answered ${revoked}, not a network error`);
+    console.log("[page-dom] blob: URLs: <img> loads, revoked is a network error: ok");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

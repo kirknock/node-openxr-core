@@ -2,7 +2,9 @@
  * XMLHttpRequest for the platform, as a browser page has it. Babylon loads
  * through it (WebRequest / FileTools): snippet-server materials, glTF and
  * texture URLs, .env files. http(s) goes through Node's fetch and the local
- * mirror (mirror.ts — works offline, per XR_NET); file: URLs
+ * mirror (mirror.ts — works offline, per XR_NET); blob: URLs
+ * (URL.createObjectURL) answer with the blob's bytes, or a network error once
+ * revoked, as in a browser; file: URLs
  * and relative paths (resolved against the process cwd, the "page") are read
  * from disk (a missing one answers 404); a local directory answers with a JSON index the way a web
  * server's directory index does (nginx `autoindex_format json`:
@@ -14,6 +16,7 @@
  * add/removeEventListener for readystatechange/load/error/progress/
  * loadend/abort/timeout.
  */
+import { resolveObjectURL } from "node:buffer";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -100,7 +103,15 @@ export class NodeXMLHttpRequest {
     this.responseURL = target.href;
     try {
       let bytes: Uint8Array;
-      if (target.protocol === "file:") {
+      if (target.protocol === "blob:") {
+        // Babylon decodes Gaussian-splat WebP pages through <img src=blob:...>.
+        const blob = resolveObjectURL(target.href);
+        if (blob === undefined) throw new Error(`blob URL not found (revoked?): ${target.href}`);
+        bytes = new Uint8Array(await blob.arrayBuffer());
+        this.status = 200;
+        this.statusText = "OK";
+        this.responseHeaders = new Map(blob.type === "" ? [] : [["content-type", blob.type]]);
+      } else if (target.protocol === "file:") {
         const path = fileURLToPath(target);
         const info = await stat(path).catch((err: NodeJS.ErrnoException) => {
           if (err.code === "ENOENT" || err.code === "ENOTDIR") return null;
