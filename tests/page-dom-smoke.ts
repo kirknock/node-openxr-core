@@ -152,6 +152,19 @@ async function main(): Promise<void> {
     if (!(drawn[0] === 255 && drawn[1] === 0 && drawn[3] === 255)) fail(`drawImage(<img>) drew ${Array.from(drawn.subarray(0, 4)).join(",")}`);
     if (drawn[2 * 4 + 3] !== 255) fail("drawImage(ImageBitmap) drew nothing");
     console.log("[page-dom] <img> load and drawImage: ok");
+
+    // A data: URI's declared type doesn't decide, as in a browser: PNG bytes as octet/stream load.
+    const sniffed = new G.Image();
+    await withTimeout(
+      new Promise<void>((resolve, reject) => {
+        sniffed.onload = () => resolve();
+        sniffed.onerror = (e: unknown) => reject(new Error(String(e)));
+        sniffed.src = `data:octet/stream;base64,${redPng}`;
+      }),
+      "octet/stream image",
+    );
+    if (sniffed.width !== 2) fail("a PNG declared as octet/stream did not decode");
+    console.log("[page-dom] data: URI decoded by content: ok");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

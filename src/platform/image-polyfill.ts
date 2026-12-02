@@ -356,9 +356,9 @@ const decodeDataUriImpl = (src: string): DecodedImage => {
   if (mime === "model/gltf-binary") {
     return decodeGlbTextureUri(src, comma);
   }
-  if (mime !== "image/png" && mime !== "image/jpeg" && mime !== "image/jpg") {
-    throw new Error(`image-polyfill: unsupported image mime "${meta}" (PNG/JPEG only)`);
-  }
+  // The declared type doesn't decide, as in a browser, which sniffs image
+  // bytes: Babylon's node-material snippets embed PNGs as
+  // data:octet/stream;base64. decodeImage tells PNG from JPEG by signature.
   const payload = src.slice(comma + 1);
   const bytes = meta.endsWith(";base64")
     ? new Uint8Array(Buffer.from(payload, "base64"))
