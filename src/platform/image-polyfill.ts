@@ -14,12 +14,14 @@
  * Format support mirrors what a browser's image pipeline accepts for the
  * texture kinds glTF assets embed (glb embedded textures are commonly JPEG —
  * e.g. DamagedHelmet/lord_inquisitor_servo_skull): PNG (every colour type,
- * bit depths 1 to 16, interlaced or not), and JPEG via jpeg-js. Textures referenced through a glb data: URL are re-extracted from
+ * bit depths 1 to 16, interlaced or not), JPEG via jpeg-js, and WebP through
+ * the system's libwebp (webp-decode.ts). Textures referenced through a glb data: URL are re-extracted from
  * the embedded container (see decodeGlbTextureUri). Compressed textures
- * (KTX2/Basis) and WebP remain unsupported.
+ * (KTX2/Basis) remain unsupported.
  */
 import { inflateSync } from "node:zlib";
 import { decode as decodeJpegImpl } from "jpeg-js";
+import { decodeWebp, isWebp } from "./webp-decode.js";
 import { decodeOnWorker, ImageDecodeWorkerError, startImageDecodeWorkers } from "./image-decode-pool.js";
 
 /** A decoded image: RGBA8 bytes (top-row-first) carrying width/height. */
@@ -255,12 +257,16 @@ function decodeJpeg(bytes: Uint8Array): DecodedImage {
  * Decodes an image buffer by sniffing its magic bytes — the browser
  * equivalent, which decodes by content rather than declared container
  * (glTF images can carry a wrong/missing mimeType; the GLB bufferView
- * arrives here with no mime at all). PNG and JPEG only.
+ * arrives here with no mime at all). PNG, JPEG and WebP.
  */
 export function decodeImage(bytes: Uint8Array): DecodedImage {
   if (isJpeg(bytes)) return decodeJpeg(bytes);
   if (isPng(bytes)) return decodePng(bytes);
-  throw new Error("image-polyfill: unsupported image format (PNG/JPEG only)");
+  if (isWebp(bytes)) {
+    const { data, width, height } = decodeWebp(bytes);
+    return new DecodedImage(data, width, height);
+  }
+  throw new Error("image-polyfill: unsupported image format (PNG/JPEG/WebP only)");
 }
 
 /**

@@ -12,7 +12,10 @@
  *   rAF:         a global requestAnimationFrame when no XR pump is installed
  *   others:      PointerEvent, screen.orientation, OffscreenCanvas (2D)
  *   images:      createImageBitmap's result is an ImageBitmap (instanceof);
- *                createElement("img") loads; a 2D context draws it and an ImageBitmap
+ *                createElement("img") loads; a 2D context draws it and an ImageBitmap;
+ *                a WebP decodes to exact unpremultiplied RGBA (a pixel of alpha 10
+ *                keeps its colour: Babylon's SOG splats keep data in alpha) and
+ *                loads through <img>
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,7 +23,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { installBrowserGlobals } from "../src/platform/browser-env.js";
 import { installCanvas2d } from "../src/platform/canvas-2d.js";
-import { installImagePolyfills } from "../src/platform/image-polyfill.js";
+import { decodeImage, installImagePolyfills } from "../src/platform/image-polyfill.js";
 import { configureMirror } from "../src/platform/mirror.js";
 import { installPageDom } from "../src/platform/page-dom.js";
 
@@ -165,6 +168,25 @@ async function main(): Promise<void> {
     );
     if (sniffed.width !== 2) fail("a PNG declared as octet/stream did not decode");
     console.log("[page-dom] data: URI decoded by content: ok");
+
+    // Lossless 2x1 WebP: (200,100,50,10), (0,255,0,255).
+    const webp = "UklGRiAAAABXRUJQVlA4TBQAAAAvAQAAEA/wsv9BHpkv/EcaMqL/AQ==";
+    const webpPixels = decodeImage(new Uint8Array(Buffer.from(webp, "base64")));
+    const expected = [200, 100, 50, 10, 0, 255, 0, 255];
+    if (webpPixels.width !== 2 || webpPixels.height !== 1 || expected.some((v, i) => webpPixels[i] !== v)) {
+      fail(`WebP decoded to ${webpPixels.width}x${webpPixels.height} ${Array.from(webpPixels).join(",")}, not ${expected.join(",")}`);
+    }
+    const webpImage = new G.Image();
+    await withTimeout(
+      new Promise<void>((resolve, reject) => {
+        webpImage.onload = () => resolve();
+        webpImage.onerror = (e: unknown) => reject(new Error(String(e)));
+        webpImage.src = `data:image/webp;base64,${webp}`;
+      }),
+      "WebP image",
+    );
+    if (webpImage.width !== 2) fail("a WebP <img> did not load");
+    console.log("[page-dom] WebP: exact unpremultiplied RGBA, <img> loads: ok");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

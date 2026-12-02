@@ -22,7 +22,9 @@ is optional. Modules are imported by path, e.g.
 `@kirknock/node-openxr-core/xr/session.js`.
 
 Requires Node.js >= 24 and, at runtime, an OpenXR loader
-(`libopenxr_loader.so.1`) and runtime.
+(`libopenxr_loader.so.1`) and runtime. WebP images decode through the
+system's libwebp (`libwebp.so.7`, Debian/Ubuntu package `libwebp7`), loaded
+only when a page meets a WebP.
 
 ## Development
 
