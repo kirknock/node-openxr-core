@@ -16,6 +16,7 @@
  * runs; frames come from pumping the rAF queue.
  */
 import { installIwerRuntime } from "../src/webxr/iwer-runtime.js";
+import { xrEnvDebug } from "../src/config/config.js";
 import { createFakeGlContext } from "../src/platform/env-shims.js";
 
 export type Babylon = typeof import("@babylonjs/core");
@@ -58,7 +59,7 @@ export class Checks {
 export const fmt = (v: { x: number; y: number; z: number }): string => `(${v.x.toFixed(2)}, ${v.y.toFixed(2)}, ${v.z.toFixed(2)})`;
 
 export async function createPureXr() {
-  const { device, pump } = installIwerRuntime();
+  const { device, pump } = installIwerRuntime(xrEnvDebug(process.env));
   const BABYLON = await import("@babylonjs/core");
 
   const engine = new BABYLON.NullEngine();
@@ -145,7 +146,7 @@ export async function createPureXr() {
 export type PureXr = Awaited<ReturnType<typeof createPureXr>>;
 
 export async function createLoopXr() {
-  const { device, pump } = installIwerRuntime();
+  const { device, pump } = installIwerRuntime(xrEnvDebug(process.env));
   device.stereoEnabled = true; // as OpenXrIwerDriver sets it from the two located eyes
   // As platform/browser-env.ts: the window's frame functions are the pumped
   // ones. Without them Babylon queues its loop on setTimeout, cannot cancel

@@ -8,10 +8,11 @@
  *   when WE pump the global rAF; getViewerPose works; session.end() works.
  */
 import { installIwerRuntime } from "../src/webxr/iwer-runtime.js";
+import { xrEnvDebug } from "../src/config/config.js";
 import { createFakeGlContext } from "../src/platform/env-shims.js";
 
 async function main(): Promise<void> {
-  const { device, pump } = installIwerRuntime();
+  const { device, pump } = installIwerRuntime(xrEnvDebug(process.env));
 
   const xr = (navigator as { xr?: unknown }).xr;
   if (xr === undefined) throw new Error("navigator.xr missing after installRuntime");

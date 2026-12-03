@@ -20,6 +20,7 @@
  * native calls are covered on a live runtime.)
  */
 import { OpenXrIwerDriver } from "../src/webxr/openxr-driver.js";
+import { xrEnv, xrEnvDebug } from "../src/config/config.js";
 import { Checks, createPureXr, type Hand } from "./pure-xr.js";
 
 const checks = new Checks("MOTION-CONTROLLER");
@@ -104,6 +105,7 @@ checks.run(async () => {
     { sessionHandle: "session#1" } as unknown as ConstructorParameters<typeof OpenXrIwerDriver>[1],
     fakeInput as unknown as ConstructorParameters<typeof OpenXrIwerDriver>[2],
     xr.pump,
+    xrEnv(process.env, xrEnvDebug(process.env)),
   );
   const sources = [...xr.sessionManager.session.inputSources];
   driver.forwardHaptics(sources);

@@ -9,6 +9,7 @@
 import { pathToFileURL } from "node:url";
 import { documentShim } from "./headless-canvas.js";
 import { installWindowAsGlobal } from "./window-global.js";
+import type { XrEnv } from "../config/xr-env.js";
 
 /** What a browser app passes to `new Engine(canvas)` (an HTMLCanvasElement). */
 export type AppCanvas = ConstructorParameters<typeof import("@babylonjs/core").Engine>[0];
@@ -23,7 +24,7 @@ export function installBrowserGlobals(): void {
 }
 
 /** The browser surface around whichever canvas the renderer's context lives on. */
-export async function installBrowserEnvironment(width: number, height: number, createCanvas: () => unknown): Promise<AppCanvas> {
+export async function installBrowserEnvironment(width: number, height: number, createCanvas: () => unknown, env: XrEnv): Promise<AppCanvas> {
   installBrowserGlobals();
   const { installCanvas2d } = await import("./canvas-2d.js");
   installCanvas2d(); // document.createElement("canvas") -> real 2D canvas
@@ -32,8 +33,7 @@ export async function installBrowserEnvironment(width: number, height: number, c
   const { installXmlHttpRequest } = await import("./xhr.js");
   installXmlHttpRequest(); // Babylon's loaders: http(s) via fetch + mirror, files from disk
   const { configureMirror } = await import("./mirror.js");
-  const { xrEnv } = await import("../config.js");
-  configureMirror({ mode: xrEnv().net });
+  configureMirror({ mode: env.net });
   const { installBabylonHeadless } = await import("./babylon-headless.js");
   await installBabylonHeadless(); // images, PBR — for any app content
   const canvas = (await createCanvas()) as AppCanvas;

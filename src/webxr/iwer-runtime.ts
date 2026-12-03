@@ -11,6 +11,7 @@ import { XRSpaceUtils } from "iwer/lib/spaces/XRSpace.js";
 import type { XRDevice as XRDeviceType, XRDeviceConfig } from "iwer";
 import { createFakeCanvas, installIwerEnvShims, installRafPump, type RafPump } from "../platform/env-shims.js";
 import { logger } from "../log.js";
+import type { XrEnvDebug } from "../config/xr-env-debug.js";
 
 const iwerLog = logger("iwer");
 
@@ -26,11 +27,11 @@ let installed: IwerRuntime | null = null;
  * trimmed to what our OpenXR session actually supports, generic controller
  * layout matching our action bindings), and installs it on globalThis.
  */
-export function installIwerRuntime(passthrough = false): IwerRuntime {
+export function installIwerRuntime(debug: XrEnvDebug, passthrough = false): IwerRuntime {
   if (installed) return installed;
 
   installIwerEnvShims();
-  const pump = installRafPump();
+  const pump = installRafPump(debug);
 
   // Advertise 'oculus-touch' as the primary profile id: Babylon registers
   // its layout locally (no repository/network), and it covers the full xr-

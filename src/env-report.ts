@@ -6,7 +6,7 @@
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { cpus } from "node:os";
-import type { AppProfile } from "./profile.js";
+import type { AppProfile } from "./config/profile.js";
 import { execSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { logger, rawLog } from "./log.js";

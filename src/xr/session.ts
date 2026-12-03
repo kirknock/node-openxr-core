@@ -13,7 +13,7 @@
  * straight into the acquired swapchain images (the app), or a per-eye CPU
  * `FrameSource` uploaded into the images (the `pattern` diagnostic).
  */
-import { xrEnv } from "../config.js";
+import type { XrEnv } from "../config/xr-env.js";
 import {
   createXrInstance,
   enumerateInstanceExtensions,
@@ -139,9 +139,10 @@ export class OpenXrSession<Image> {
   }
 
   constructor(
-    private readonly profile: import("../profile.js").AppProfile,
+    private readonly profile: import("../config/profile.js").AppProfile,
     private readonly timing: import("../timing.js").FrameTiming,
     private readonly graphics: SessionGraphics<Image>,
+    private readonly env: XrEnv,
   ) {}
 
   /** Actual swapchain size (recommended size scaled by the profile). */
@@ -211,7 +212,7 @@ export class OpenXrSession<Image> {
       this.xr,
       this.session,
       extensions.includes("XR_EXT_local_floor"),
-      xrEnv().eyeHeight,
+      this.env.eyeHeight,
     );
     this.space = space.handle;
     this.spaceMode = space.mode;
@@ -222,7 +223,7 @@ export class OpenXrSession<Image> {
     );
     this.supportedBlendModes = enumerateBlendModes(this.xr, this.systemId);
     this.seeThrough = options.seeThrough ?? this.profile.passthrough;
-    this.blendMode = chooseBlendMode(this.supportedBlendModes, this.seeThrough, xrEnv().premultipliedAlpha);
+    this.blendMode = chooseBlendMode(this.supportedBlendModes, this.seeThrough, this.env.premultipliedAlpha);
 
     // Per-eye swapchains at the recommended size scaled by the profile.
     const rec = this.eyeViews[0];
@@ -364,7 +365,7 @@ export class OpenXrSession<Image> {
   setSeeThrough(on: boolean): void {
     if (on === this.seeThrough) return;
     this.seeThrough = on;
-    this.blendMode = chooseBlendMode(this.supportedBlendModes, on, xrEnv().premultipliedAlpha);
+    this.blendMode = chooseBlendMode(this.supportedBlendModes, on, this.env.premultipliedAlpha);
     if (this.running) this.applyPassthroughFeed();
   }
 
@@ -410,7 +411,7 @@ export class OpenXrSession<Image> {
     const swapchains = this.swapchains!;
     const layer = this.layer!;
     const eyeCount = swapchains.eyeCount;
-    const premultiplied = xrEnv().premultipliedAlpha;
+    const premultiplied = this.env.premultipliedAlpha;
     const stats: FrameLoopStats = { framesSubmitted: 0, framesSkipped: 0, state: "" };
     const frameState: Record<string, unknown> = { type: gen.XR_TYPE_FRAME_STATE, next: null };
     const viewState: Record<string, unknown> = { type: gen.XR_TYPE_VIEW_STATE, next: null };

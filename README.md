@@ -8,7 +8,7 @@ session (`src/webxr`), and the Node platform Babylon.js apps run on Linux
 (`src/platform`: browser globals, canvas, XHR, images, the frame loop, and
 the rest of a page: `<script>` elements that run, Web Workers, FileReader,
 PointerEvent, OffscreenCanvas).
-Also `config.ts` (every `XR_*` variable), `log.ts`, `compat.ts` (pinned
+Also `config/` (`config.ts` parses every `XR_*` variable into `XrEnv` and `XrEnvDebug`), `log.ts`, `compat.ts` (pinned
 third-party internals), and the test runner bin `nodexr-test`.
 
 ## Install

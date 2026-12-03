@@ -13,6 +13,7 @@
  *      edge (-1/+1); the off-axis terms are non-zero
  */
 import { installIwerRuntime, setEyeViewSource, type EyeView } from "../src/webxr/iwer-runtime.js";
+import { xrEnvDebug } from "../src/config/config.js";
 import { createFakeGlContext } from "../src/platform/env-shims.js";
 
 function fail(msg: string): never {
@@ -52,7 +53,7 @@ const eye = (side: -1 | 1): EyeView => {
 const eyes = [eye(-1), eye(1)];
 
 async function main(): Promise<void> {
-  const { device, pump } = installIwerRuntime();
+  const { device, pump } = installIwerRuntime(xrEnvDebug(process.env));
   device.position.set(head.position.x, head.position.y, head.position.z);
   device.quaternion.set(head.orientation.x, head.orientation.y, head.orientation.z, head.orientation.w);
   device.stereoEnabled = true;

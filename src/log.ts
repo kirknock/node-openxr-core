@@ -4,7 +4,7 @@
  * stable.
  *
  *   const log = logger("session");      log.info("session begun")  -> "[session] session begun"
- *   const dbg = debugLogger("input", "pose:debug");   silent unless XR_INPUT_DEBUG=1
+ *   const dbg = debugLogger(debug, "input", "pose:debug");   silent unless XR_INPUT_DEBUG=1
  *   if (dbg.enabled) { ...expensive diagnostics...; dbg.info(...) }
  *
  * A message starting with "\n" is attached without the separating space
@@ -12,7 +12,7 @@
  * after the tag. Unprefixed machine-readable output (XR_ENV_JSON=...) uses
  * rawLog.
  */
-import { xrEnv, type XrEnv } from "./config.js";
+import type { XrEnvDebug } from "./config/xr-env-debug.js";
 
 export interface Logger {
   readonly enabled: boolean;
@@ -47,19 +47,9 @@ export function logger(channel: string): Logger {
   };
 }
 
-/** A channel that only logs when the given XR_*_DEBUG flag (config.ts) is on. */
-export function debugLogger(flag: keyof XrEnv["debug"], channel: string): Logger {
-  // Lazy: config may legitimately be set in a script body after imports.
-  let resolved: Logger | null = null;
-  const get = (): Logger => (resolved ??= xrEnv().debug[flag] ? logger(channel) : { enabled: false, info: noop, warn: noop, error: noop });
-  return {
-    get enabled() {
-      return get().enabled;
-    },
-    info: (m, ...r) => get().info(m, ...r),
-    warn: (m, ...r) => get().warn(m, ...r),
-    error: (m, ...r) => get().error(m, ...r),
-  };
+/** A channel that only logs when the given XR_*_DEBUG flag (config/config.ts) is on. */
+export function debugLogger(debug: XrEnvDebug, flag: keyof XrEnvDebug, channel: string): Logger {
+  return debug[flag] ? logger(channel) : { enabled: false, info: noop, warn: noop, error: noop };
 }
 
 /** Untagged output (multi-line reports, machine-readable lines). */

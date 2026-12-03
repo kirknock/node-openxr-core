@@ -7,7 +7,7 @@
  * directory, i.e. the package root). When one URL's path is a prefix of
  * another's (a snippet's /AUI9JK and /AUI9JK/2), the shorter one's file
  * moves to `<path>/__self` so the longer one's directory can exist; reads
- * look there when the path is a directory. Policy (XR_NET, see config.ts):
+ * look there when the path is a directory. Policy (XR_NET, see config/config.ts):
  *
  *   auto     network first; a successful GET is written through to the
  *            mirror; on a network error, timeout or 5xx the mirror copy is

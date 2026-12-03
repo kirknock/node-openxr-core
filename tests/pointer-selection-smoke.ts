@@ -11,6 +11,7 @@
  *   - trigger release produces POINTERUP
  */
 import { installIwerRuntime } from "../src/webxr/iwer-runtime.js";
+import { xrEnvDebug } from "../src/config/config.js";
 import { createFakeGlContext } from "../src/platform/env-shims.js";
 
 function fail(msg: string): never {
@@ -19,7 +20,7 @@ function fail(msg: string): never {
 }
 
 async function main(): Promise<void> {
-  const { device, pump } = installIwerRuntime();
+  const { device, pump } = installIwerRuntime(xrEnvDebug(process.env));
   const BABYLON = await import("@babylonjs/core");
 
   const engine = new BABYLON.NullEngine();

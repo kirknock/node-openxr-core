@@ -12,7 +12,7 @@
  * XR_PASSTHROUGH.
  */
 
-import { xrEnv } from "./config.js";
+import type { XrEnv } from "./xr-env.js";
 
 export type ProfileMode = "dev" | "perf";
 
@@ -26,8 +26,7 @@ export interface AppProfile {
   passthrough: boolean;
 }
 
-export function resolveProfile(): AppProfile {
-  const env = xrEnv();
+export function resolveProfile(env: XrEnv): AppProfile {
   const requested = env.profile;
   const mode: ProfileMode = requested === "auto" ? "dev" : requested;
   return {
@@ -40,12 +39,12 @@ export function resolveProfile(): AppProfile {
 }
 
 /** Resolve the auto profile once the GL renderer string is known. */
-export function settleAutoProfile(profile: AppProfile, glRenderer: string): AppProfile {
+export function settleAutoProfile(profile: AppProfile, glRenderer: string, env: XrEnv): AppProfile {
   if (profile.requested !== "auto") return profile;
   const software = /llvmpipe|softpipe|swiftshader/i.test(glRenderer);
   return {
     ...profile,
     mode: software ? "dev" : "perf",
-    timing: xrEnv().timing !== undefined ? profile.timing : !software,
+    timing: env.timing !== undefined ? profile.timing : !software,
   };
 }

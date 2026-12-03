@@ -14,10 +14,9 @@
  *    (IWER requires a baseLayer before delivering frames; it only calls a
  *    handful of no-op-able methods on it)
  */
+import type { XrEnvDebug } from "../config/xr-env-debug.js";
 import { debugLogger } from "../log.js";
 import { installWindowAsGlobal } from "./window-global.js";
-
-const pumpDebugLog = debugLogger("input", "pump:debug");
 
 export interface RafPump {
   /** Drains all queued rAF callbacks once (one "frame"). */
@@ -28,7 +27,8 @@ export interface RafPump {
 
 type RafCallback = (time: number) => void;
 
-export function installRafPump(): RafPump {
+export function installRafPump(debug: XrEnvDebug): RafPump {
+  const pumpDebugLog = debugLogger(debug, "input", "pump:debug");
   const callbacks = new Map<number, RafCallback>();
   let nextId = 1;
   let pumpDebugCount = 0;

@@ -17,16 +17,15 @@
  * input for exercising the full WebXR pipeline end-to-end on Monado, whose
  * simulated Remote controllers sit still and aim level.
  */
-import { xrEnv } from "../config.js";
+import type { XrEnv } from "../config/xr-env.js";
 import { setEyeViewSource } from "./iwer-runtime.js";
 import type { XRDevice } from "iwer";
 import type { RafPump } from "../platform/env-shims.js";
 import type { EyeViewPose } from "../xr/session.js";
 import type { OpenXrInput } from "../xr/input.js";
 import type { XrSessionSurface } from "../xr/input.js";
-import { debugLogger, logger } from "../log.js";
+import { debugLogger, logger, type Logger } from "../log.js";
 
-const driverDebugLog = debugLogger("input", "driver:debug");
 const iwerDriverLog = logger("iwer-driver");
 
 /** Default synthesized controller poses (LOCAL space, forward-facing,
@@ -61,16 +60,18 @@ export class OpenXrIwerDriver {
   private readonly warnedAimFallback: [boolean, boolean] = [false, false];
 
   private readonly synthInput: boolean;
+  private readonly driverDebugLog: Logger;
 
   constructor(
     private readonly device: XRDevice,
     private readonly session: XrSessionSurface,
     private readonly input: OpenXrInput,
     private readonly pump: RafPump,
+    env: XrEnv,
     private readonly timing?: import("../timing.js").FrameTiming,
   ) {
-    // Read at construction (not module load) so entry points can default it.
-    this.synthInput = xrEnv().synthInput;
+    this.synthInput = env.synthInput;
+    this.driverDebugLog = debugLogger(env.debug, "input", "driver:debug");
     // XRView poses and projections come from the exact OpenXR eyes.
     setEyeViewSource(() => this.latestEyes);
   }
@@ -86,8 +87,8 @@ export class OpenXrIwerDriver {
    * render target, so content renders straight into it).
    */
   syncFrame(displayTime: number, eyePoses?: EyeViewPose[], options: { pump?: boolean } = {}): void {
-    if (driverDebugLog.enabled && this.stats.framesDriven < 3) {
-      driverDebugLog.info(
+    if (this.driverDebugLog.enabled && this.stats.framesDriven < 3) {
+      this.driverDebugLog.info(
         `syncFrame #${this.stats.framesDriven} pending=${this.pump.pending}`,
       );
     }
@@ -140,12 +141,12 @@ export class OpenXrIwerDriver {
 
       // XR_INPUT_DEBUG: raw OpenXR poses once a second-ish — the bisector
       // for "controller meshes positioned wrong on some runtime".
-      if (driverDebugLog.enabled && this.stats.framesDriven % 72 === 0) {
+      if (this.driverDebugLog.enabled && this.stats.framesDriven % 72 === 0) {
         const fmt = (p: import("../xr/input.js").PoseState): string =>
           p.valid
             ? `(${p.position.x.toFixed(2)},${p.position.y.toFixed(2)},${p.position.z.toFixed(2)})`
             : "invalid";
-        driverDebugLog.info(
+        this.driverDebugLog.info(
           `hand ${hand}: grip=${fmt(state.grip)} aim=${fmt(state.aim)} connected=${state.connected}`,
         );
       }

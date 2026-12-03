@@ -19,10 +19,10 @@
  *     pump IWER's rAF (Babylon renders here, in its own XR render loop) ->
  *     haptics -> the renderer's endFrame -> finish, release -> end.
  */
-import { resolveProfile, type AppProfile } from "../profile.js";
+import { resolveProfile, type AppProfile } from "../config/profile.js";
+import type { XrEnv } from "../config/xr-env.js";
 import { FrameTiming } from "../timing.js";
 import { logger, rawLog } from "../log.js";
-import { xrEnv } from "../config.js";
 import { checkDependencyVersions, checkSingleCopies } from "../compat.js";
 import { buildIdentity, collectStaticData, printEnvReport } from "../env-report.js";
 import type { EyeViewPose, OpenXrSession } from "../xr/session.js";
@@ -83,10 +83,17 @@ export interface PlatformRenderer<Image, Internals> {
 
 /** The platform around a renderer; `createRenderer` runs after IWER is installed and before input. */
 export async function startPlatform<Image, Internals>(
-  options: { applicationName?: string; passthrough?: boolean },
-  createRenderer: (profile: AppProfile, timing: FrameTiming, applicationName: string, iwerDevice: { supportedFeatures: string[] }) => Promise<PlatformRenderer<Image, Internals>>,
+  options: { applicationName?: string; passthrough?: boolean; env: XrEnv },
+  createRenderer: (
+    profile: AppProfile,
+    timing: FrameTiming,
+    applicationName: string,
+    iwerDevice: { supportedFeatures: string[] },
+    env: XrEnv,
+  ) => Promise<PlatformRenderer<Image, Internals>>,
 ): Promise<NodeXrPlatform<Internals>> {
-  const profile = resolveProfile();
+  const { env } = options;
+  const profile = resolveProfile(env);
   profile.passthrough ||= options.passthrough === true;
   mainLog.info(`node-openxr ${buildIdentity()}`);
   checkDependencyVersions();
@@ -96,11 +103,11 @@ export async function startPlatform<Image, Internals>(
 
   // 1. WebXR Device API (IWER) before anything Babylon loads.
   const { installIwerRuntime } = await import("../webxr/iwer-runtime.js");
-  const iwer = installIwerRuntime(profile.passthrough);
+  const iwer = installIwerRuntime(env.debug, profile.passthrough);
   const activeSession = trackActiveSession();
 
   // 2. The renderer: OpenXR session + the browser surface the app's Babylon uses.
-  const renderer = await createRenderer(profile, timing, options.applicationName ?? "node-openxr-app", iwer.device);
+  const renderer = await createRenderer(profile, timing, options.applicationName ?? "node-openxr-app", iwer.device, env);
   const { session } = renderer;
 
   // 3. Native input + the driver that feeds IWER.
@@ -109,8 +116,8 @@ export async function startPlatform<Image, Internals>(
   const input = new OpenXrInput(session.xrHandle);
   input.init();
   input.attach(session);
-  const driver = new OpenXrIwerDriver(iwer.device, session, input, iwer.pump, timing);
-  if (xrEnv().synthInput) {
+  const driver = new OpenXrIwerDriver(iwer.device, session, input, iwer.pump, env, timing);
+  if (env.synthInput) {
     const { installDemoInput } = await import("../webxr/demo-input.js");
     installDemoInput(driver);
   }
